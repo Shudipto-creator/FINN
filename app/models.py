@@ -1,6 +1,6 @@
 """Database models for CASHFLOW"""
 
-from sqlalchemy import Column, String, Integer, Float, Boolean, Text, ForeignKey, DateTime, JSON
+from sqlalchemy import Column, String, Integer, Float, Boolean, Text, ForeignKey, DateTime, JSON, UniqueConstraint
 from sqlalchemy.sql import func
 from app.database import Base
 import uuid
@@ -24,6 +24,30 @@ class User(Base):
     role = Column(String(20), nullable=False, default="user")  # "admin" or "user"
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
+
+
+class BankCustomerLink(Base):
+    """Server-owned link between an application user and one FINN customer."""
+
+    __tablename__ = "bank_customer_links"
+
+    user_id = Column(String(36), ForeignKey("users.user_id"), primary_key=True)
+    customer_id = Column(String(36), nullable=False, unique=True, index=True)
+    linked_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class FinnContact(Base):
+    """A user's saved link to a customer in the separate FINNDB database."""
+
+    __tablename__ = "finn_contacts"
+    __table_args__ = (
+        UniqueConstraint("user_id", "customer_id", name="uq_finn_contact_owner_customer"),
+    )
+
+    contact_id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(36), ForeignKey("users.user_id"), nullable=False, index=True)
+    customer_id = Column(String(36), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class Document(Base):
@@ -104,6 +128,27 @@ class ChatMessage(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class CfoChatMessage(Base):
+    """Durable transcript for the FINN CFO chat (one row per turn).
+
+    The browser used to be the only place a CFO conversation existed, so every
+    request reached the model with a single message and follow-up questions lost
+    their meaning.  Rows are scoped by both ``user_id`` and ``conversation_id``:
+    a conversation id alone never grants access to another user's transcript.
+    """
+
+    __tablename__ = "cfo_chat_messages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    conversation_id = Column(String(64), nullable=False, index=True)
+    user_id = Column(String(36), ForeignKey("users.user_id"), nullable=False, index=True)
+    role = Column(String(20), nullable=False)  # "user" | "assistant"
+    content = Column(Text, nullable=False)
+    intent = Column(String(40), nullable=True)  # balance | transaction_summary | transfer | ...
+    message_metadata = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class BillFlowImport(Base):
     """Imported bank CSV metadata for the BillFlow local ledger."""
 
@@ -111,6 +156,10 @@ class BillFlowImport(Base):
 
     import_id = Column(String(36), primary_key=True, default=generate_uuid)
     user_id = Column(String(36), ForeignKey("users.user_id"), nullable=False, index=True)
+    #: Short, human-copyable identifier ("BILL-7K2M").  Only bills uploaded
+    #: through the app have one, and it is unique per user, so quoting it in
+    #: chat can never address a file that came from outside the app.
+    bill_code = Column(String(24), nullable=True, index=True)
     filename = Column(String(255), nullable=False)
     file_hash = Column(String(64), nullable=False, index=True)
     bank = Column(String(50), nullable=True)
@@ -141,3 +190,68 @@ class BillFlowTransaction(Base):
     is_recurring = Column(Boolean, default=False, nullable=False)
     user_verified = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class TransferConfirmation(Base):
+    """One FINN chat transfer awaiting the user's confirmation.
+
+    Replaces the in-process ``_PENDING_FINN_CONFIRMATIONS`` dict: a pending
+    confirmation now survives a backend restart and is visible to every worker.
+    ``consumed_at`` makes a confirmation single-use (replays see it as gone).
+    """
+
+    __tablename__ = "transfer_confirmations"
+
+    confirmation_id = Column(String(64), primary_key=True)
+    user_id = Column(String(36), ForeignKey("users.user_id"), nullable=False, index=True)
+    recipient_customer_id = Column(String(36), nullable=False)
+    source_account_id = Column(String(36), nullable=False)
+    amount = Column(Float, nullable=False)
+    destination_account_number = Column(String(64), nullable=False)
+    recipient_name = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class MfaChallenge(Base):
+    """One Red-tier verification challenge (backing store for SmsCodeMfa).
+
+    Only a *hash* of the code is stored — the plaintext exists solely in the
+    out-of-band ``deliver`` call. ``consumed_at`` marks single-use burn.
+    """
+
+    __tablename__ = "mfa_challenges"
+
+    challenge_id = Column(String(64), primary_key=True)
+    subject = Column(String(64), nullable=False, index=True)
+    purpose = Column(String(255), nullable=True)
+    code_hash = Column(String(64), nullable=False)
+    attempts_left = Column(Integer, nullable=False)
+    context = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class TransferApproval(Base):
+    """One prepared transfer waiting for its human approval.
+
+    Replaces the in-process ``_PENDING_TRANSFER_APPROVALS`` dict. The TTL
+    mirrors okgate's ``approval.ttl_s`` so a stale approval cannot be released
+    much later against a changed balance.
+    """
+
+    __tablename__ = "transfer_approvals"
+    __table_args__ = (
+        UniqueConstraint("user_id", "intent_id", name="uq_transfer_approval_owner_intent"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(36), ForeignKey("users.user_id"), nullable=False, index=True)
+    intent_id = Column(String(64), nullable=False, index=True)
+    approval_id = Column(String(64), nullable=False)
+    mode = Column(String(32), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)

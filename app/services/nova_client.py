@@ -138,6 +138,8 @@ class NovaClient:
         temperature: float = 0.3,
         max_tokens: int = 2000,
         reasoning_effort: str = "medium",
+        json_mode: bool = False,
+        messages: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
         """
         Invoke Nova model with given parameters
@@ -148,10 +150,34 @@ class NovaClient:
             temperature: 0.0-1.0, controls randomness
             max_tokens: Maximum response length
             reasoning_effort: "low", "medium", or "high"
+            messages: Optional role-separated conversation turns, newest last.
 
         Returns:
             Parsed JSON response from model
         """
+        # Nova is already steered to JSON by the prompt; the flag exists so the
+        # intent layer can use one call signature across providers.
+        del json_mode
+
+        converse_messages: List[Dict[str, Any]] = []
+        for item in messages or []:
+            role = item.get("role")
+            content = str(item.get("content") or "").strip()
+            if role not in {"user", "assistant"} or not content:
+                continue
+            if converse_messages and converse_messages[-1]["role"] == role:
+                converse_messages[-1]["content"][0]["text"] += "\n" + content
+            else:
+                converse_messages.append({"role": role, "content": [{"text": content}]})
+        # Bedrock requires the first turn to be a user turn and the model to be
+        # prompted with a final user turn.
+        while converse_messages and converse_messages[0]["role"] != "user":
+            converse_messages.pop(0)
+        if not converse_messages or converse_messages[-1]["role"] != "user":
+            converse_messages.append({"role": "user", "content": [{"text": prompt}]})
+        elif converse_messages[-1]["content"][0]["text"] != prompt:
+            converse_messages[-1]["content"][0]["text"] += "\n" + prompt
+
         model_candidates = self._profile_model_candidates(self.model_id)
         for attempt in range(settings.max_retries):
             try:
@@ -166,7 +192,7 @@ class NovaClient:
                     try:
                         response = self.client.converse(
                             modelId=candidate,
-                            messages=[{"role": "user", "content": [{"text": prompt}]}],
+                            messages=converse_messages,
                             system=[{"text": system_prompt}],
                             inferenceConfig={
                                 "temperature": temperature,

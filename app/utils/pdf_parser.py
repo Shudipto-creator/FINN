@@ -10,7 +10,10 @@ logger = logging.getLogger(__name__)
 # Hard limits to keep parsing fast
 MAX_PAGES = 15          # stop after this many pages
 MAX_TABLE_PAGES = 5     # only extract tables from first N pages
-MAX_TEXT_CHARS = 15_000 # cap total extracted text
+# Currency markers, bank names and totals routinely print in headers and
+# footers; a 15k cap cut them off and left long statements undetectable.
+# 400k matches the shared extractor cap in billflow.extractors.
+MAX_TEXT_CHARS = 400_000 # cap total extracted text
 
 
 def _table_to_text(table: List[List]) -> str:

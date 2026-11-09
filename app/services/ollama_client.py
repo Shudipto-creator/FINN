@@ -91,6 +91,23 @@ class OllamaClient:
                 continue
         return None
 
+    @staticmethod
+    def _render_completion_prompt(
+        system_prompt: str, chat_messages: List[Dict[str, str]]
+    ) -> str:
+        """Flatten a chat transcript for /api/generate (no chat template)."""
+        lines: List[str] = []
+        if system_prompt:
+            lines.append(f"System: {system_prompt}")
+        for item in chat_messages:
+            role = item.get("role")
+            if role == "system":
+                continue
+            label = "User" if role == "user" else "Assistant"
+            lines.append(f"{label}: {item.get('content', '')}")
+        lines.append("Assistant:")
+        return "\n\n".join(lines)
+
     def invoke_agent(
         self,
         prompt: str,
@@ -98,36 +115,106 @@ class OllamaClient:
         temperature: float = 0.3,
         max_tokens: int = 2000,
         reasoning_effort: str = "medium",
+        json_mode: bool = False,
+        messages: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
-        """Call Ollama /api/chat and return parsed JSON or raw text dict."""
+        """Call Ollama /api/chat and return parsed JSON or raw text dict.
+
+        ``json_mode`` asks Ollama to constrain the reply to a JSON object.  The
+        intent interpreter and the banking-operations selector need that: a small
+        local model otherwise wraps the object in prose often enough to make
+        follow-up handling unreliable.
+
+        ``messages`` is an optional, already role-separated conversation
+        (``user`` / ``assistant`` turns, newest last).  When supplied, the stored
+        transcript is sent to the model as real chat turns instead of being
+        flattened into one prompt string.  The current ``prompt`` is used as the
+        final user turn if the caller did not already include it.
+        """
         del reasoning_effort  # unused; kept for NovaClient signature parity
+
+        chat_messages: List[Dict[str, str]] = [
+            {"role": "system", "content": system_prompt or ""}
+        ]
+        if messages:
+            for item in messages:
+                role = item.get("role")
+                content = str(item.get("content") or "")
+                if role in {"user", "assistant"} and content.strip():
+                    chat_messages.append({"role": role, "content": content})
+            if (
+                chat_messages[-1]["role"] != "user"
+                or chat_messages[-1]["content"] != (prompt or "")
+            ):
+                chat_messages.append({"role": "user", "content": prompt or ""})
+        else:
+            chat_messages.append({"role": "user", "content": prompt or ""})
+
+        options: Dict[str, Any] = {
+            "temperature": temperature,
+            "num_predict": max_tokens,
+        }
+        # Multi-turn prompts need a context window large enough to hold the
+        # transcript; Ollama's default (2048 tokens) silently truncates it.
+        if len(chat_messages) > 2:
+            options["num_ctx"] = 4096
 
         payload = {
             "model": self.model_id,
             "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_predict": max_tokens,
-            },
-            "messages": [
-                {"role": "system", "content": system_prompt or ""},
-                {"role": "user", "content": prompt or ""},
-            ],
+            "options": options,
+            "messages": chat_messages,
         }
+        if json_mode:
+            payload["format"] = "json"
 
+        completion_prompt = self._render_completion_prompt(
+            system_prompt or "", chat_messages
+        )
+        generate_payload = {
+            "model": self.model_id,
+            "stream": False,
+            "prompt": completion_prompt,
+            "options": options,
+        }
+        if json_mode:
+            generate_payload["format"] = "json"
+
+        use_generate = False  # set when the model has no chat template
         for attempt in range(settings.max_retries):
             try:
                 logger.info(
-                    "Invoking Ollama model %s (attempt %s/%s)",
+                    "Invoking Ollama model %s via %s (attempt %s/%s)",
                     self.model_id,
+                    "/api/generate" if use_generate else "/api/chat",
                     attempt + 1,
                     settings.max_retries,
                 )
-                resp = requests.post(
-                    f"{self.base_url}/api/chat",
-                    json=payload,
-                    timeout=max(self.timeout, 120),
-                )
+                if use_generate:
+                    resp = requests.post(
+                        f"{self.base_url}/api/generate",
+                        json=generate_payload,
+                        timeout=max(self.timeout, 120),
+                    )
+                else:
+                    resp = requests.post(
+                        f"{self.base_url}/api/chat",
+                        json=payload,
+                        timeout=max(self.timeout, 120),
+                    )
+                    if resp.status_code == 400 and "does not support chat" in (
+                        resp.text or ""
+                    ).lower():
+                        # Some imported/legacy GGUF models have no chat template
+                        # at all.  Fall back to completion instead of failing
+                        # every LLM call silently (which used to leave the chat
+                        # running on deterministic templates only).
+                        logger.warning(
+                            "Model %s has no chat template; using /api/generate",
+                            self.model_id,
+                        )
+                        use_generate = True
+                        continue
                 if resp.status_code != 200:
                     raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
 

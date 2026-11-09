@@ -11,7 +11,19 @@ from app.middleware.sandbox import (
     log_startup_sandbox_state,
     sandbox_inspection_middleware,
 )
-from app.routers import auth, documents, analysis, ask_cfo, dashboard, settings as settings_router, billflow, portfolio, banking
+from app.routers import (
+    auth,
+    documents,
+    analysis,
+    ask_cfo,
+    dashboard,
+    settings as settings_router,
+    billflow,
+    portfolio,
+    banking,
+    banking_agent,
+    contacts,
+)
 from app.services.llm_factory import get_embedding_client, get_llm_client
 from app.services.mode_service import get_processing_mode
 from app.services.embeddings import VectorStore
@@ -22,16 +34,41 @@ from banking_agent.wecom_bot import get_wecom_bot, is_wecom_available
 from pathlib import Path
 from datetime import datetime
 import logging
+import json as _json
 import os
 import asyncio
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO, format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
-)
+settings = get_settings()
+
+
+class _JsonFormatter(logging.Formatter):
+    """One JSON object per line for log shippers (LOG_FORMAT=json)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exc_info"] = self.formatException(record.exc_info)
+        return _json.dumps(payload, ensure_ascii=False)
+
+
+# Configure logging (LOG_FORMAT=json switches to one-object-per-line output)
+if settings.log_format.lower() == "json":
+    handler = logging.StreamHandler()
+    handler.setFormatter(_JsonFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+else:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
 
 # Create FastAPI app
 app = FastAPI(
@@ -63,6 +100,8 @@ app.include_router(settings_router.router)
 app.include_router(billflow.router)
 app.include_router(portfolio.router)
 app.include_router(banking.router)
+app.include_router(banking_agent.router)
+app.include_router(contacts.router)
 
 
 # Signing key is stored on app.state.signing_private_key at startup.

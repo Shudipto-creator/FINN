@@ -41,10 +41,18 @@ from .client import GateClient
 from .contract import GateCode, GateOutcome, GateResult, Tier
 from .daily_spend import DailySpendLedger
 from .mfa import MfaVerifier
-from .tiers import TRANSFER_TOOLS, classify, to_decimal
+from .tiers import classify, is_spend_tool, to_decimal
 
 #: okgate embeds the approval id in the cause text, e.g.
 #: `"execute-transfer" needs a human's approval before it runs (approval apr_9c6cc79efe)`.
+#:
+#: CONTRACT NOTE: this regex is the coupling point to okgate's message format.
+#: okgate exposes no structured approval field on refusals, so the id is parsed
+#: out of the cause text. If a future okgate release embeds it differently
+#: (prefix change, quotes, etc.), this pattern is the *only* place to update —
+#: and `GateOutcome.approval_id` will simply come back None, which the UI
+#: already handles (it falls back to the generic approval hint). Keep this
+#: isolated; do not spread approval-id parsing anywhere else.
 _APPROVAL_RE = re.compile(r"\bapr_[0-9a-fA-F]+\b")
 
 
@@ -281,7 +289,7 @@ class SecureBankGate:
         if not result.ok:
             return
 
-        if tool in TRANSFER_TOOLS:
+        if is_spend_tool(tool):
             intent = _intent_id(result.value)
             outcome.transfer_intent_id = intent
             self._charge(intent, args)

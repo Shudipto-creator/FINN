@@ -24,7 +24,9 @@ if _db_url.startswith("sqlite:///."):
 engine = create_engine(
     _db_url,
     connect_args={"check_same_thread": False},  # For SQLite
-    echo=settings.debug,
+    # `settings.db_echo`, not `settings.debug`: statement echo logs bound
+    # parameters, which include password hashes and chat content.
+    echo=settings.db_echo,
 )
 
 # Create session factory
@@ -78,6 +80,11 @@ def _ensure_sqlite_columns():
     alterations = [
         ("analyses", "processing_mode", "ALTER TABLE analyses ADD COLUMN processing_mode VARCHAR(20) DEFAULT 'aws'"),
         ("users", "role", "ALTER TABLE users ADD COLUMN role VARCHAR(20) DEFAULT 'user'"),
+        (
+            "billflow_imports",
+            "bill_code",
+            "ALTER TABLE billflow_imports ADD COLUMN bill_code VARCHAR(24)",
+        ),
     ]
 
     with engine.connect() as conn:
@@ -86,4 +93,24 @@ def _ensure_sqlite_columns():
             existing = {row[1] for row in rows}
             if column not in existing:
                 conn.execute(text(ddl))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_billflow_imports_bill_code "
+                "ON billflow_imports (bill_code)"
+            )
+        )
         conn.commit()
+
+    # Bills imported before codes existed still need one so they can be quoted
+    # in chat. Done in Python to guarantee uniqueness per user.
+    try:
+        from app.database import SessionLocal as _SessionLocal
+        from app.services.bill_analysis import backfill_bill_codes
+
+        session = _SessionLocal()
+        try:
+            backfill_bill_codes(session)
+        finally:
+            session.close()
+    except Exception:  # never block startup on this
+        pass

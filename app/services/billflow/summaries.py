@@ -9,34 +9,97 @@ from typing import Any, Dict, List, Optional, Tuple
 INFLOW_CATEGORIES = {"Income", "Transfer"}
 
 
-def _is_outflow(txn: Dict[str, Any]) -> bool:
+def _direction(txn: Dict[str, Any]) -> str:
+    """Classify a row's cash direction as ``outflow``, ``inflow`` or ``neutral``.
+
+    A precomputed ``direction`` wins when present: :func:`annotate_directions`
+    resolves it once per document, where the document-level sign convention is
+    known. That matters because "positive means purchase" is only true for
+    credit-card exports; on a bank statement a positive amount is money *in*.
+
+    Transfers between the user's own accounts are neutral: counting them as
+    spending double-counts money that never left, and counting them as income
+    invents earnings.
+    """
+    explicit = txn.get("direction")
+    if explicit in ("outflow", "inflow", "neutral"):
+        return str(explicit)
+
     amount = float(txn.get("amount", 0) or 0)
     category = (txn.get("category") or "").strip()
+    if category == "Transfer":
+        return "neutral"
     if category in INFLOW_CATEGORIES:
-        return False
+        # "Income" is inflow unless the sign says the money came back out.
+        return "inflow" if amount >= 0 else "outflow"
     if amount < 0:
-        return True
-    # Credit-card style: purchases often stored as positive
-    if amount > 0 and category and category not in INFLOW_CATEGORIES:
-        return True
-    if amount > 0 and not category:
-        return True
-    return False
+        return "outflow"
+    # Credit-card style exports store purchases as positive amounts.
+    return "outflow"
+
+
+def annotate_directions(transactions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return copies of ``transactions`` with each row's direction resolved.
+
+    The convention is decided for the document as a whole:
+
+    * If any amount is negative, the statement is **signed** - the sign is
+      authoritative, so a positive row is money in and a negative row is money
+      out, whatever its category says.
+    * If every amount is positive, the statement is **unsigned** - typical of
+      credit-card exports - so a positive row with a spending category is a
+      purchase.
+
+    Resolving this once prevents the two conventions from being mixed inside a
+    single report, which is how a ¥31.20 interest credit was previously counted
+    as spending.
+    """
+    signed = any(float(t.get("amount", 0) or 0) < 0 for t in transactions)
+    annotated: List[Dict[str, Any]] = []
+    for txn in transactions:
+        item = dict(txn)
+        amount = float(item.get("amount", 0) or 0)
+        category = (item.get("category") or "").strip()
+        if category == "Transfer":
+            direction = "neutral"
+        elif category in INFLOW_CATEGORIES:
+            direction = "inflow" if amount >= 0 else "outflow"
+        elif not signed:
+            direction = "outflow"
+        else:
+            direction = "outflow" if amount < 0 else "inflow"
+        item["direction"] = direction
+        annotated.append(item)
+    return annotated
+
+
+def _is_outflow(txn: Dict[str, Any]) -> bool:
+    return _direction(txn) == "outflow"
 
 
 def _is_inflow(txn: Dict[str, Any]) -> bool:
-    amount = float(txn.get("amount", 0) or 0)
-    category = (txn.get("category") or "").strip()
-    if category == "Income":
-        return True
-    if amount > 0 and category == "Transfer":
-        return False
-    if amount > 0 and category in INFLOW_CATEGORIES:
-        return True
-    if amount > 0 and category == "Income":
-        return True
-    # Explicit positive income-like with no category yet
-    return amount > 0 and category == "Income"
+    return _direction(txn) == "inflow"
+
+
+def flow_split(transactions: List[Dict[str, Any]]) -> Tuple[float, float, float]:
+    """Return ``(spending, income, neutral)`` totals for a transaction list.
+
+    Single source of truth for the three figures every report quotes, so the
+    per-period table and the headline totals can never disagree.
+    """
+    spending = income = neutral = 0.0
+    for txn in transactions:
+        amount = abs(float(txn.get("amount", 0) or 0))
+        if not amount:
+            continue
+        direction = _direction(txn)
+        if direction == "outflow":
+            spending += amount
+        elif direction == "inflow":
+            income += amount
+        else:
+            neutral += amount
+    return round(spending, 2), round(income, 2), round(neutral, 2)
 
 
 def _spend_amount(txn: Dict[str, Any]) -> float:

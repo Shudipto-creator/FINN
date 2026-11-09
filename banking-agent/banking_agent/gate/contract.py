@@ -15,6 +15,7 @@ Error codes come from two sources and callers must be able to tell them apart:
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
@@ -37,7 +38,21 @@ class Tier(str, Enum):
 #: Track 2 §III.1: Yellow is "¥1,000 or less", Red is "over ¥1,000".
 #: The comparison is on the *projected* daily total — everything already
 #: committed today **plus** this operation — not on the single amount.
-YELLOW_DAILY_CEILING_CNY = Decimal("1000")
+#:
+#: Configurable via the ``YELLOW_DAILY_CEILING_CNY`` env var so a deployment
+#: tunes the threshold without a code change. ``app/config.py`` reads the same
+#: variable (this package is standalone — launched by okgate — so it cannot
+#: import the app's settings; keep both defaults equal).
+def _yellow_ceiling() -> Decimal:
+    raw = os.environ.get("YELLOW_DAILY_CEILING_CNY", "").strip()
+    try:
+        value = Decimal(raw) if raw else Decimal("1000")
+    except Exception:
+        return Decimal("1000")
+    return value if value.is_finite() and value > 0 else Decimal("1000")
+
+
+YELLOW_DAILY_CEILING_CNY = _yellow_ceiling()
 
 
 class GateCode(str, Enum):

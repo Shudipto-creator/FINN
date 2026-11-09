@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>7月经营分析看板 · 华东建材贸易</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#0f1419;color:#e8eaed;padding:24px;}
+  .wrap{max-width:1080px;margin:0 auto;}
+  .top{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:20px;border-bottom:2px solid #1f6feb;padding-bottom:14px;}
+  .top h1{font-size:24px;letter-spacing:1px;}
+  .top .p{font-size:13px;color:#8b949e;}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:20px;}
+  .kpi{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:18px 20px;}
+  .kpi .l{font-size:13px;color:#8b949e;}
+  .kpi .v{font-size:28px;font-weight:700;margin:6px 0;}
+  .kpi .d{font-size:12.5px;}
+  .up{color:#3fb950;} .down{color:#f85149;}
+  .grid{display:grid;grid-template-columns:1.4fr 1fr;gap:16px;margin-bottom:16px;}
+  .card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:16px 18px;}
+  .card h3{font-size:14px;margin-bottom:10px;color:#c9d1d9;font-weight:500;}
+  .chart{height:260px;}
+  .insight{background:#161b22;border:1px solid #30363d;border-left:3px solid #1f6feb;border-radius:8px;padding:16px 20px;font-size:13.5px;line-height:2;color:#c9d1d9;}
+  .insight b{color:#58a6ff;}
+  .foot{text-align:center;margin-top:18px;font-size:11px;color:#484f58;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div><h1>2026年7月 经营分析看板</h1><div class="p">华东建材贸易有限公司 · 月度经营复盘</div></div>
+    <div class="p">生成日期 2026-08-01</div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="l">当月营收</div><div class="v">¥1,842万</div><div class="d up">▲ 12.4% 环比</div></div>
+    <div class="kpi"><div class="l">毛利额</div><div class="v">¥161万</div><div class="d up">▲ 8.1% 环比</div></div>
+    <div class="kpi"><div class="l">毛利率</div><div class="v">8.7%</div><div class="d down">▼ 0.3pct 环比</div></div>
+    <div class="kpi"><div class="l">回款率</div><div class="v">91.2%</div><div class="d up">▲ 4.6pct 环比</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h3>近6个月营收 / 毛利趋势（万元）</h3><div id="c1" class="chart"></div></div>
+    <div class="card"><h3>品类销售结构</h3><div id="c2" class="chart"></div></div>
+  </div>
+
+  <div class="grid" style="grid-template-columns:1fr 1fr;">
+    <div class="card"><h3>Top5 客户销售额（万元）</h3><div id="c3" class="chart"></div></div>
+    <div class="card"><h3>应收账龄分布</h3><div id="c4" class="chart"></div></div>
+  </div>
+
+  <div class="insight">
+    <b>经营洞察：</b><br>
+    ① 营收环比 +12.4%，主要由螺纹钢走量拉动，但毛利率下滑 0.3pct，<b>价格战苗头显现</b>，建议锁定优质客户、减少低毛利散单；<br>
+    ② 回款率回升至 91.2%，账龄 90 天以上占比降至 6%，资金面改善；需重点跟进「江苏鼎盛」超期 42 万；<br>
+    ③ 品类集中度偏高（螺纹钢占 58%），建议适度扩板材/型材品类对冲单一品类行情风险。
+  </div>
+
+  <div class="foot">本看板由 TradeBuddy · B2B贸易运营专家 自动生成 —— 数据源：用户业务数据 / 行业信息资产库</div>
+</div>
+<script>
+  echarts.init(document.getElementById('c1')).setOption({
+    tooltip:{trigger:'axis'},legend:{data:['营收','毛利'],textStyle:{color:'#8b949e'},top:0},
+    grid:{left:40,right:16,top:30,bottom:24},
+    xAxis:{type:'category',data:['2月','3月','4月','5月','6月','7月'],axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e'}},
+    yAxis:{type:'value',axisLine:{lineStyle:{color:'#30363d'}},splitLine:{lineStyle:{color:'#21262d'}},axisLabel:{color:'#8b949e'}},
+    series:[
+      {name:'营收',type:'bar',data:[1420,1510,1380,1620,1639,1842],itemStyle:{color:'#1f6feb'}},
+      {name:'毛利',type:'line',data:[128,140,119,150,149,161],itemStyle:{color:'#3fb950'},smooth:true}
+    ]
+  });
+  echarts.init(document.getElementById('c2')).setOption({
+    tooltip:{trigger:'item'},legend:{bottom:0,textStyle:{color:'#8b949e'}},
+    series:[{type:'pie',radius:['40%','68%'],center:['50%','44%'],label:{color:'#c9d1d9'},data:[
+      {value:58,name:'螺纹钢'},{value:18,name:'高线盘螺'},{value:14,name:'热轧板卷'},{value:10,name:'型材'}
+    ],color:['#1f6feb','#3fb950','#d29922','#8957e5']}]
+  });
+  echarts.init(document.getElementById('c3')).setOption({
+    tooltip:{trigger:'axis'},grid:{left:80,right:20,top:10,bottom:24},
+    xAxis:{type:'value',axisLine:{lineStyle:{color:'#30363d'}},splitLine:{lineStyle:{color:'#21262d'}},axisLabel:{color:'#8b949e'}},
+    yAxis:{type:'category',data:['宏图物流','中建八局','鼎盛建工','恒昌钢构','江南地产'],axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e'}},
+    series:[{type:'bar',data:[320,286,255,198,164],itemStyle:{color:'#1f6feb'}}]
+  });
+  echarts.init(document.getElementById('c4')).setOption({
+    tooltip:{trigger:'item'},legend:{bottom:0,textStyle:{color:'#8b949e'}},
+    series:[{type:'pie',radius:'68%',center:['50%','44%'],label:{color:'#c9d1d9'},data:[
+      {value:64,name:'30天内'},{value:22,name:'30-60天'},{value:8,name:'60-90天'},{value:6,name:'90天以上'}
+    ],color:['#3fb950','#d29922','#db6d28','#f85149']}]
+  });
+</script>
+</body>
+</html>
