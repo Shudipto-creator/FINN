@@ -1,9 +1,14 @@
 uploads/
 data/*.db
 data/*.db-*
+data/*.sqlite
+data/*.sqlite-*
+data/*.bak*
+data/backups/
 data/processing_mode.json
 data/vector_store/
 logs/
+.workbuddy/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
