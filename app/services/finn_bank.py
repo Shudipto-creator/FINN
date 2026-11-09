@@ -181,6 +181,58 @@ def accounts_for(user: User) -> dict:
                       for r in rows]}
 
 
+def cards_for(user: User) -> dict:
+    """Return the cards issued to the authenticated user's FINN customer.
+
+    Scoped through the durable app-user-to-customer link only.  The sandbox
+    stores no full card numbers — just ``last_four`` and the expiry — so the
+    client can render a masked card face without inventing digits.
+
+    The holder name is the name of the person who created the app account
+    (``user.company_name``).  The sandbox customer's seeded ``legal_name`` is
+    only a fallback when the profile carries no name at all — a card must
+    never show a demo persona's name instead of the account owner's.
+    """
+    customer_id = customer_id_for(user)
+    holder = (getattr(user, "company_name", "") or "").strip()
+    with _connect() as con:
+        rows = con.execute(
+            """SELECT c.card_id, c.account_id, c.last_four, c.card_type, c.form_factor,
+                      c.card_status, c.issued_at, c.expires_on, c.activated_at,
+                      c.daily_purchase_limit, c.daily_cash_limit,
+                      cu.legal_name AS bank_legal_name,
+                      a.account_number, a.product_name, a.currency_code
+               FROM cards c
+               JOIN customers cu ON cu.customer_id = c.cardholder_customer_id
+               LEFT JOIN accounts a ON a.account_id = c.account_id
+               WHERE c.cardholder_customer_id = ?
+               ORDER BY CASE c.card_status WHEN 'ACTIVE' THEN 0 ELSE 1 END, c.card_id""",
+            (customer_id,),
+        ).fetchall()
+    return {
+        "items": [
+            {
+                "card_id": r["card_id"],
+                "account_id": r["account_id"],
+                "last_four": r["last_four"],
+                "card_type": r["card_type"],
+                "form_factor": r["form_factor"],
+                "card_status": r["card_status"],
+                "issued_at": r["issued_at"],
+                "expires_on": r["expires_on"],
+                "daily_purchase_limit": float(r["daily_purchase_limit"] or 0),
+                "daily_cash_limit": float(r["daily_cash_limit"] or 0),
+                "holder_name": holder or r["bank_legal_name"],
+                "account_number": r["account_number"],
+                "product_name": r["product_name"],
+                "currency": r["currency_code"] or "CNY",
+            }
+            for r in rows
+        ],
+        "customer_id": customer_id,
+    }
+
+
 def transactions_for(user: User, count: int | None = 10) -> dict:
     customer_id = customer_id_for(user)
     with _connect() as con:

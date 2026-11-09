@@ -1328,6 +1328,7 @@ async def demo_bank_data(
     return {
         "source": "finn",
         "accounts": finn_bank.accounts_for(user),
+        "cards": finn_bank.cards_for(user),
         "transactions": finn_bank.transactions_for(user, count),
     }
 

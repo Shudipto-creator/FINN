@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, BellRing, Check, ChevronLeft, RefreshCw, Repeat2, X } from 'lucide-react'
+import { BellRing, Check, ChevronLeft, RefreshCw, Repeat2, X } from 'lucide-react'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useLanguage } from '../context/LanguageContext.jsx'
 import {
   cancelBankSubscription,
   getBankSubscriptions,
-  getBillflowAnomalies,
   getBillflowTransactions,
 } from '../services/api.js'
 import { mergeSubscriptionSources } from '../services/subscriptions.js'
@@ -52,7 +51,6 @@ export default function SubscriptionsPage({ onBack, backLabel = 'Me' }) {
   const { token } = useAuth()
   const { t, language } = useLanguage()
   const [transactions, setTransactions] = useState([])
-  const [findings, setFindings] = useState([])
   const [bankSubscriptions, setBankSubscriptions] = useState({ items: [], summary: {} })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -65,14 +63,12 @@ export default function SubscriptionsPage({ onBack, backLabel = 'Me' }) {
   const loadSubscriptions = useCallback(async () => {
     setError('')
     try {
-      const [bankResult, transactionResult, anomalyResult] = await Promise.all([
+      const [bankResult, transactionResult] = await Promise.all([
         getBankSubscriptions(token).catch(() => ({ items: [], summary: {} })),
         getBillflowTransactions(token, 500),
-        getBillflowAnomalies(token, ['forgotten_subscriptions']),
       ])
       setBankSubscriptions(bankResult)
       setTransactions(transactionResult.transactions || [])
-      setFindings(anomalyResult.forgotten_subscriptions || [])
     } catch (loadError) {
       setError(loadError.message || t('Could not load subscription activity.'))
     } finally {
@@ -134,7 +130,7 @@ export default function SubscriptionsPage({ onBack, backLabel = 'Me' }) {
 
     {loading ? <div className="billflow-empty"><RefreshCw size={18}/><span>{t('Checking recurring charges…')}</span></div> : <>
       <div className="billflow-metrics">
-        <article className="billflow-metric"><span>{t('Detected subscriptions')}</span><strong>{liveSubscriptions.length}</strong><small>{bankCount} {t('from bank')} · {statementCount} {t('from statements')}</small></article>
+        <article className="billflow-metric"><span>{t('Active subscriptions')}</span><strong>{liveSubscriptions.length}</strong><small>{bankCount} {t('from bank')} · {statementCount} {t('from statements')}</small></article>
         <article className="billflow-metric"><span>{t('Estimated monthly total')}</span><strong>{money(monthlyEstimate, language, totalCurrency)}</strong><small>{t('Estimated yearly')}: {money(annualEstimate, language, totalCurrency)}</small></article>
       </div>
 
@@ -175,21 +171,12 @@ export default function SubscriptionsPage({ onBack, backLabel = 'Me' }) {
       </section>
 
       <section className="billflow-card">
-        <div className="section-heading"><div><p className="eyebrow">{t('RECURRING CHARGES')}</p><h2>{t('Detected subscriptions')}</h2></div><span className="billflow-count">{subscriptions.length}</span></div>
+        <div className="section-heading"><div><h2>{t('Recurring subscriptions')}</h2></div><span className="billflow-count">{subscriptions.length}</span></div>
         {subscriptions.length ? <div className="billflow-transactions">{subscriptions.map((subscription) => <article className="billflow-transaction subscription-transaction" key={subscription.name.toLocaleLowerCase()}>
           <span className="billflow-transaction-icon"><Repeat2 size={16}/></span>
           <div><b>{subscription.name}</b><small>{t('{count} observed charges').replace('{count}', String(subscription.count))}{subscription.lastDate ? ` · ${t('Last seen')} ${subscription.lastDate}` : ''}</small></div>
           <strong>{money(subscription.average, language)}<small>{t('per charge')}</small></strong>
         </article>)}</div> : <div className="billflow-empty"><BellRing size={18}/><span>{t('No recurring charges found yet. Import a statement with repeated payments to detect subscriptions.')}</span></div>}
-      </section>
-
-      <section className="billflow-card">
-        <div className="section-heading"><div><p className="eyebrow">{t('REVIEW')}</p><h2>{t('Possible forgotten subscriptions')}</h2></div><span className="billflow-count">{findings.length}</span></div>
-        {findings.length ? <div className="billflow-findings">{findings.map((finding, index) => <article className="billflow-finding" key={`${finding.merchant}-${index}`}>
-          <span className="billflow-finding-icon"><AlertCircle size={17}/></span>
-          <div><b>{finding.description || finding.merchant}</b><p>{finding.reason}</p></div>
-          <strong>{money(finding.annual_cost_estimate || finding.potential_savings, language)}<small>{t('per year est.')}</small></strong>
-        </article>)}</div> : <p className="billflow-empty-copy">{t('No potentially forgotten subscriptions were detected.')}</p>}
       </section>
 
       <p className="billflow-disclaimer">{t('Cancelling stops future charges and cancels the linked direct debit. Past charges are not refunded.')} <span className="subscription-chat-hint">{t('You can also cancel an active subscription by asking FINN AI in chat.')}</span></p>
