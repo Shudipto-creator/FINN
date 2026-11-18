@@ -1,59 +1,153 @@
+<div align="center">
+
 # FINN
 
-> An AI-powered financial workspace with secure, policy-controlled banking operations for small and medium-sized businesses.
+### Financial Intelligence Navigation Network
+### A zero-trust, AI-native core-banking research platform for small and medium-sized enterprises
 
-[![Backend](https://img.shields.io/badge/backend-FastAPI-009688?style=flat-square&logo=fastapi)](app/)
-[![Frontend](https://img.shields.io/badge/frontend-React-61DAFB?style=flat-square&logo=react)](web-app/)
-[![Security](https://img.shields.io/badge/banking-zero--trust-7C3AED?style=flat-square)](banking-agent/)
+[![Backend](https://img.shields.io/badge/backend-FastAPI-009688?style=for-the-badge&logo=fastapi)](app/)
+[![Frontend](https://img.shields.io/badge/frontend-React%2018%20%2B%20Vite-61DAFB?style=for-the-badge&logo=react)](web-app/)
+[![Security](https://img.shields.io/badge/security-zero--trust-7C3AED?style=for-the-badge&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEyIDFMNCA0djZjMCA1IDMuNCA5LjcgOCAxMSA0LjYtMS4zIDgtNiA4LTExVjRsLTgtM3ptMCAyLjFMMTkgNnY0YzAgNC4yLTIuOCA3LjctNiA4LjgtMy4yLTEuMS02LTQuNi02LTguOFY2bDctMi45eiIvPjwvc3ZnPg==)](banking-agent/)
+[![Intelligence](https://img.shields.io/badge/AI-LLM%20%2B%20RAG-FF6B35?style=for-the-badge&logo=sparkles)](app/services/llm_banking_agent.py)
+[![Tests](https://img.shields.io/badge/tests-285%20passing-2EA043?style=for-the-badge&logo=pytest)](#validation)
+[![License](https://img.shields.io/badge/use-development%20only-9E9E9E?style=for-the-badge)](#responsible-use-and-scope)
 
-FINN brings document analysis, financial reporting, AI-assisted CFO
-conversations, and a local banking sandbox into one development environment.
-It is designed around a simple security principle: a conversation may propose a
-financial action, but policy controls—not natural-language output—decide
-whether it can proceed.
+**Message-level AI, policy-level control.**
+*A financial agent may propose an action; it may never authorise one.*
 
-> **Development environment only.** This repository contains demonstration
-> services and sample workflows. Do not use it with real funds, customer data,
-> production credentials, or as a production banking integration.
+</div>
 
-## Highlights
+---
 
-- Upload and analyse financial documents.
-- Generate financial reports and ask the AI CFO follow-up questions.
-- Prepare bank transfers through a guided review flow.
-- Apply signed requests, transaction intent checks, approval thresholds,
-  multi-factor authentication, audit logging, and a kill switch to banking
-  operations.
-- Run with a local AI mode or an AWS Bedrock-backed configuration.
+## 0. Responsible use and scope
 
-## Architecture
+> **This repository is a development and research environment.** It contains a synthetic
+> core-banking sandbox (`finndb.sqlite`: 10 customers, 12 accounts, 12 cards),
+> locally generated signing keys, demonstration MFA codes, and a locally hosted
+> language model. It is **not** a production banking integration. Do not connect it
+> to real funds, real customer data, or production credentials. Section 10
+> ("From research prototype to regulated deployment") documents the controls a
+> real deployment would additionally require. Everything in between those two
+> statements is implemented, exercised, and described as it actually exists.
+
+---
+
+## 1. Executive summary — the problem, the claim, and the evidence
+
+### 1.1 The problem this project addresses
+
+Conversational AI is entering financial services faster than the control
+structures that must govern it. A general-purpose language model, connected to
+a banking API, presents four failure modes that cannot be mitigated by prompt
+engineering alone:
+
+| Failure mode | Consequence in a financial setting |
+| --- | --- |
+| **Action hallucination** | The model emits a call to a tool that does not exist, or renames an existing one; an unguarded executor dispatches it. |
+| **Authority confusion** | Natural-language output ("I have transferred the funds") is mistaken for an authorised state transition. |
+| **Unbounded agency** | A model can loop, repeat a payment, or exceed a spending budget within a single run. |
+| **Epistemic opacity** | Neither the client nor an auditor can reconstruct why a particular financial decision was taken. |
+
+Conventional software mitigates such failures at the interface. FINN mitigates
+them **inside the authority chain**: the language model is placed *outside* the
+set of objects that can authorise a transfer, and every downstream layer is
+independently allowed to refuse.
+
+### 1.2 The central claim
+
+> **Natural language is treated as an untrusted proposal channel.**
+> Money moves only when a sequence of independent, deterministic controls —
+> an operation-registry guard, a signed request, a tier classifier, a policy
+> proxy, explicit human confirmation, and where required multi-factor
+> verification — has all agreed. The language model's own output is necessary
+> neither for authorisation nor for factual account data.
+
+This is the architectural contribution of the project. Its value is not that a
+model can be asked to transfer money (that is easy); it is that a model can be
+asked to transfer money **and cannot do so unless every non-LLM control independently
+consents**.
+
+### 1.3 Evidence that the claim is enforced, not asserted
+
+- A hostile-model test (`SMART_TRANSFER_REPORT.md`, §4) submits the fabricated
+  operation `get-crypto-balance`. The registry guard returns `NOT_IMPLEMENTED`
+  and **no call reaches the bank**.
+- The policy threshold is not a comment: `YELLOW_DAILY_CEILING_CNY = 1000` is
+  read from configuration by both the gate and the application
+  (`banking-agent/banking_agent/gate/contract.py`, `app/config.py`); the
+  classifier uses **projected** daily spend (`spent_today + amount`) and fails
+  closed to RED for unknown tools (`gate/tiers.py`).
+- The kill switch is a file, not a model instruction: touching `.okgate/KILL`
+  or setting `OKGATE_KILL` refuses all transfers (`app/services/transfer_enforcement.py`).
+- Verification status (on the documented environment): **285 tests passing**,
+  a boot smoke covering 87 routes, rate-limit 429 responses, MFA delivery,
+  the kill switch, and tier transitions; a successful Vite production build
+  (`PRODUCTION_HARDENING_REPORT.md`, `LLM_CONTEXT_REPORT.md`).
+
+---
+
+## 2. System architecture
+
+The system is a four-service, locally orchestrated stack. Each service has a
+single responsibility and a explicit failure boundary.
 
 ```mermaid
-flowchart LR
-    User[User] --> Web[React web application]
-    Web -->|JWT + signed request| API[FastAPI backend]
-    API --> CFO[AI CFO and document analysis]
-    API --> Bridge[Banking bridge]
-    Bridge --> Gate[SecureBankGate and policy proxy]
-    Gate --> Bank[Local banking adapter]
-    API --> Data[(Local application data)]
-    API --> Store[(Vector store)]
+flowchart TB
+    subgraph Client["Presentation — React 18 + Vite 5 (5173)"]
+        UI["Auth · Home/BankCard · CFO Chat · Bills/Audit<br/>Subscriptions · Contacts · Analytics · Activity"]
+    end
+
+    subgraph App["Application — FastAPI (8000)"]
+        API["11 domain routers · 87 routes"]
+        CFO["Intent classifier · CFO reply · RAG operation selector<br/>BillFlow analytics · Business metrics"]
+        ST["Durable transfer state · Unified enforcement<br/>Audit ledger · Rate limiter · i18n catalog"]
+    end
+
+    subgraph Trust["Trust boundary — SecureBankGate + okgate"]
+        GATE["Ed25519 request verification · STID · 5-min freshness<br/>GREEN/YELLOW/RED · caps · loop detection · approval · kill"]
+    end
+
+    subgraph Data["State"]
+        APPDB[("cfone.db<br/>users · transcripts · billflow · transfer state")]
+        FINN[("finndb.sqlite<br/>10 customers · 12 accounts · 12 cards")]
+        LEDGER[("hash-chained decision ledger<br/>JSONL")]
+        VEC[("ChromaDB<br/>operation + document embeddings")]
+    end
+
+    LLM["LLM provider<br/>Ollama / OpenAI-compatible / Bedrock Nova"]
+
+    UI -->|"JWT + signed request"| API
+    API --> CFO
+    CFO <--> LLM
+    API --> ST
+    ST --> GATE
+    GATE -->|"stdio MCP · bank2ai tools"| FINN
+    ST --> LEDGER
+    CFO --> VEC
+    API --> APPDB
 ```
 
-### Secure banking flow
+**Key structural point:** there are two paths into banking operations —
+the signed REST path (`/api/banking/call`) and the conversational FINN path
+(`/api/banking/agent/chat`). They are intentionally different transports, but
+since the production-hardening refactor they converge on the **same**
+kill-switch, tier-classification, confirmation, MFA, and audit helpers in
+`app/services/transfer_enforcement.py`. A control added there governs both.
+
+### 2.1 Secure banking flow
 
 ```mermaid
 sequenceDiagram
     participant U as User
     participant UI as Web application
-    participant API as FastAPI
+    participant API as FastAPI backend
     participant G as Security gateway
     participant B as Demo bank
 
     U->>UI: Request a banking action
     UI->>API: Signed request
     API->>G: Validate intent and policy
-    G-->>UI: Review, confirmation, or MFA requirement
+    G-->>UI: Review, confirmation, or MFA required
     U->>UI: Approve and verify when required
     UI->>API: Execute approved intent
     API->>G: Revalidate controls
@@ -62,789 +156,531 @@ sequenceDiagram
     API-->>UI: Audited outcome
 ```
 
-## Banking security model
+### 2.2 Repository topology
 
-Banking requests are deliberately separated from chat responses. The system
-does not move money because a model produced text suggesting it should; it
-requires a signed, validated operation that satisfies the applicable policy.
-
-| Level | Typical operation | Control |
-|---|---|---|
-| Green | Read-only balances, transaction history, analysis | Execute after validation |
-| Yellow | Lower-risk payment or subscription action | Explicit user confirmation |
-| Red | Higher-value payment, sensitive card action, investment action | Strong verification and confirmation |
-
-The banking layer validates the request signature, timestamp, client identity,
-transaction intent, spending and approval rules before it reaches the selected
-bank adapter. Every material outcome is recorded in the audit trail.
-
-## Demo password recovery
-
-The sign-in screen includes a password recovery demo. In the development
-environment, a six-digit, five-minute code is printed in the backend terminal;
-the code is never returned to the browser. Codes allow up to three attempts,
-and new requests for the same email are rate-limited for 60 seconds. Challenges
-are kept in process memory, so restarting the backend invalidates them.
-
-This is not a production recovery channel: the flow is disabled outside the
-development environment and no SMS provider is configured. A production rollout
-must deliver codes to a verified recovery phone number through an SMS provider,
-use shared, persistent challenge storage appropriate to the deployment, and
-revoke existing sessions after a successful password change.
-
-## Technology
-
-| Layer | Technology |
-|---|---|
-| API | FastAPI and Python |
-| Web application | React and Vite |
-| Banking controls | SecureBankGate, policy proxy, signed requests, MFA and audit records |
-| AI | Local mode or AWS Bedrock |
-| Local services | SQLite-backed application data and a local demonstration banking API |
-
-## Prerequisites
-
-- Python 3.11 or later
-- Node.js 20 or later
-- npm
-- Git
-- Optional: AWS credentials and Bedrock model access when using AWS mode
-- Optional: Ollama when using local AI mode
-
-Check your installed tools:
-
-```powershell
-python --version
-node --version
-npm --version
-```
-
-## Setup
-
-Run all commands from the repository root unless noted otherwise.
-
-### 1. Backend
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-Copy-Item app\.env.example app\.env
-```
-
-Update `app/.env` for your local environment. A minimal local configuration is:
-
-```dotenv
-APP_ENV=development
-DEBUG=true
-SECRET_KEY=replace-with-a-long-local-secret
-JWT_EXPIRATION_HOURS=24
-PROCESSING_MODE=local
-API_HOST=127.0.0.1
-API_PORT=8000
-```
-
-### 2. Banking security layer
-
-```powershell
-Set-Location banking-agent
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-Set-Location ..
-```
-
-### 3. Web application
-
-```powershell
-Set-Location web-app
-npm install
-Set-Location ..
-```
-
-Create `web-app/.env` when needed:
-
-```dotenv
-VITE_API_BASE_URL=http://127.0.0.1:8000
-```
-
-### 4. Demonstration banking API
-
-```powershell
-Set-Location postman-demo
-npm install
-Set-Location ..
-```
-
-Create `postman-demo/.env` from its example file and use local development
-values only. Never commit an active credential.
-
-## Run locally
-
-### One-command start (recommended)
-
-From the repository root, using the main virtual environment:
-
-```powershell
-.\.venv\Scripts\python.exe start_all.py
-```
-
-This starts all four services as detached Windows processes, waits until each
-one is healthy, and writes per-service logs to `logs/`. It reads
-`KEY_PASSPHRASE` from `app/.env`, puts `banking-agent\.venv\Scripts` first on
-`PATH` for the policy gate, and keeps localhost traffic off any HTTP proxy.
-The command is idempotent: services already listening are skipped, so running
-it again simply heals anything that stopped.
-
-```powershell
-.\.venv\Scripts\python.exe start_all.py --status   # health of all four ports
-.\.venv\Scripts\python.exe start_all.py --stop     # stop everything
-```
-
-| Service | URL |
+| Path | Responsibility |
 | --- | --- |
-| React web application | `http://127.0.0.1:5173` |
-| Backend API docs | `http://127.0.0.1:8000/docs` |
-| Demonstration banking API | `http://127.0.0.1:3000/health` |
-| Ollama model server | `http://127.0.0.1:11434/api/tags` |
+| `app/` | FastAPI application, 11 routers, services, security primitives, i18n catalogs, 15 SQLAlchemy entities |
+| `banking-agent/` | Zero-trust gateway: `okgate.yaml` policy, `SecureBankGate`, tier classifier, MFA, daily-spend ledger, `bank2ai` bank adapter |
+| `banking_agent/` | WeCom IM bot that invokes the same enforcement pipeline |
+| `web-app/` | React 18 / Vite 5 progressive web application, ECharts analytics, custom i18n and theming |
+| `postman-demo/` | Local demonstration banking API on port 3000 (independent of the FINN SQLite bank) |
+| `scripts/` | Database seeding, demo-pool recycling, backups, stack supervisor, verification harnesses |
+| `data/` | `cfone.db`, `finndb.sqlite`, vector store, decision ledger, online backups |
+| `tests/` | 12 pytest modules covering the application; `banking-agent/tests/` covers the gate |
 
-### Manual start (four terminals)
+---
 
-Start each service in a separate PowerShell window.
+## 3. The zero-trust enforcement chain — a layer-by-layer account
 
-#### Demonstration banking API
+The following is the authoritative sequence for a money-moving request. Each
+layer is optional for the layers above it to *want* to proceed, but mandatory
+for the request to *succeed*.
 
-```powershell
-Set-Location postman-demo
-npm run start:api
-```
+### Layer 1 — Operation registry and semantic guard
 
-#### Backend API
+`app/services/llm_banking_agent.py` defines `BANKING_OPERATIONS`, an explicit
+registry of the 13 operations the bank actually implements (6 read, 3 write,
+2 admin, 2 FX). `OperationRag` indexes this catalogue in a dedicated ChromaDB
+collection with offline ONNX embeddings and a deterministic lexical fallback.
+The selector is instructed to answer only with a registered operation id and
+to return `{"operation_id": null, "not_implemented": true}` otherwise. **After**
+selection, `LLMBankingAgent.handle` performs a dictionary lookup against the
+registry; a missing key yields `NOT_IMPLEMENTED` and terminates the request.
+As the project documentation states: *the LLM is free to propose but not free
+to create*.
 
-```powershell
-.\start_backend.ps1
-```
+### Layer 2 — Authenticated identity and request signing
 
-`start_backend.ps1` (also `.bat` and the `start_server.py` /
-`start_backend_only.py` equivalents) resolves all paths relative to the
-repository, reads `KEY_PASSPHRASE` from `app/.env`, and prepends the gate
-virtual environment to `PATH`.
+- **Authentication:** JWT (HS256, 24 h expiry) issued by `app/utils/auth.py`;
+  passwords stored as bcrypt hashes with 12 rounds and a 72-byte guard;
+  `get_current_user` resolves the `sub` claim against the database;
+  `get_current_admin_user` enforces the `admin` role.
+- **Production guard:** `get_settings()` refuses to start in production with a
+  `SECRET_KEY` shorter than 32 characters or with `DEBUG` enabled.
+- **Request signing (signed REST path):** Ed25519 signatures over a canonical
+  payload. `compute_stid()` derives a SHA-256 *structured transaction id* from
+  `METHOD | path | canonical_body | client_id`; headers carry the signature,
+  STID, client id, timestamp and public key. Requests older than 300 seconds are
+  rejected. The backend verifies the client signature and **re-signs** the
+  canonical payload with its own key before forwarding to the bank adapter.
+  The signing key is generated by `app/scripts/generate_keys.py` and stored as
+  a Fernet (AES-256) encrypted PEM; the wrapping key is `SHA256(KEY_PASSPHRASE)`
+  and the plaintext key exists only in process memory (`app/core/security/keys.py`).
 
-#### Web application
+### Layer 3 — Classification and tiering
 
-```powershell
-Set-Location web-app
-npm run dev -- --host 127.0.0.1 --port 5173
-```
+`gate/tiers.py` derives its tool classes from `okgate.yaml` at startup — it does
+not maintain a hand-copied mirror. Tools absent from the policy are classified
+RED (**fail closed**). The tier of a transfer is determined by **projected**
+daily exposure: `spent_today + amount`. At or below ¥1,000 cumulative the
+request is YELLOW (explicit confirmation); above ¥1,000 it is RED (MFA plus
+confirmation). The daily ledger is keyed by local date and deliberately raises
+on corruption rather than silently reading a zero balance.
 
-#### Ollama (optional)
+### Layer 4 — Policy proxy (okgate)
 
-```powershell
-ollama serve
-```
+`banking-agent/okgate.yaml` is the human-owned trust boundary; the agent is
+not allowed to write it. Its `enforce` mode specifies:
 
-Open `http://127.0.0.1:5173` in a browser. The backend API documentation is
-available at `http://127.0.0.1:8000/docs`.
+| Control | Configured value |
+| --- | --- |
+| Unknown tool classification | `block` |
+| Approval-required tools | `execute-transfer`, `create-recipient` |
+| Approval TTL | 3600 s |
+| Daily caps | spend 5000 (CNY), writes 50 |
+| Per-run caps | spend 5000, tool calls 60, writes 20 |
+| Loop detection | window 30, max repeats 3, max read repeats 10, max cycle 4 |
+| Kill switch | `.okgate/KILL` file or `OKGATE_KILL` environment variable |
+| Audit | `.okgate/audit.jsonl`, redacted, results excluded |
 
-#### Replacing Ollama in production
+`GateClient` launches the `@agentwares/agentguard` proxy as a subprocess over
+MCP `StdioTransport`; the policy proxy in turn launches the `bank2ai` bank
+server (`python -m banking_agent.bank.server`) as its upstream. The application
+never holds a direct handle to the bank backend on this path.
 
-Ollama is a development server: one small model, one machine, no auth, no
-batching. Nothing in the application depends on it. Every caller goes through
-`app/services/llm_factory.get_llm_client()`, which supports three interchangeable
-providers with the same `invoke_agent` / `generate_embeddings` /
-`check_connection` contract:
+### Layer 5 — Human confirmation and MFA
 
-| `LLM_PROVIDER` | Client | Typical use |
+`SecureBankGate.call()` orders its checks as classify → MFA (RED) →
+confirmation (YELLOW) → proxy call → charge the daily total, de-duplicating
+by intent id. For the conversational FINN path, `SmsCodeMfa` issues a six-digit
+code with a 120-second TTL, at most three attempts, single-use consumption,
+and **SHA-256 hashing at rest** (`sha256(challenge_id:code)`); comparison uses
+`secrets.compare_digest`. Confirmations, approvals, and challenges are stored
+in three dedicated SQLite tables with `consumed_at` markers and TTL checks —
+they survive restarts and are safe under multiple workers
+(`app/services/transfer_state.py`). Delivery is abstracted behind a
+`build_deliver()` seam: `log` for development (explicitly refused in
+production) and `webhook` for a real SMS/push provider.
+
+### Layer 6 — Durable, tamper-evident audit
+
+`app/core/security/audit_ledger.py` appends one JSON object per decision with
+`actor`, `action`, `payload`, `outcome`, `previous_hash`, `metadata` and a
+`hash = SHA256(canonical(entry))`; each entry chains to its predecessor from
+a genesis hash of 64 zeroes. `verify_chain()` walks the full log and fails on
+any modification. `GET /api/banking/audit/verify` verifies both the okgate
+audit and the application ledger. This gives a reviewer an answer to
+"why was this transfer allowed?" that does not depend on model recollections.
+
+### Layer 7 — Rate limiting and sandbox honesty
+
+A process-local sliding-window limiter (`app/core/rate_limit.py`) enforces
+30 chat requests/minute and 10 transfer-approval requests/minute per
+authenticated user (429 on exceed); the module documents that a multi-worker
+deployment must substitute a shared limiter. A sandbox-inspection middleware
+propagates an `X-Sandbox` header, and `/health` explicitly reports that
+AgentVault-style wrapping provides **credential isolation only, not network
+isolation** — okgate remains the enforcement point. An honest system states
+what its containment does *not* provide.
+
+---
+
+## 4. The FINN banking sandbox
+
+The sandbox is an actual SQLite core-banking database (`data/finndb.sqlite`,
+29 tables), not a set of hard-coded response fixtures. `app/services/finn_bank.py`
+reads and writes it directly with transactional integrity.
+
+| Entity | Seed | Notes |
 | --- | --- | --- |
-| `ollama` (default) | `OllamaClient` — `/api/chat`, `/api/generate`, `/api/tags` | laptop demo |
-| `openai` | `OpenAICompatibleClient` — `/v1/chat/completions`, `/v1/embeddings`, `/v1/models` | production: vLLM, SGLang, TGI, llama.cpp server, LM Studio; or hosted Qwen/DashScope, DeepSeek, Moonshot, Zhipu, OpenAI, Azure OpenAI |
-| `aws` mode | `NovaClient` — Bedrock | AWS deployment |
+| Customers | 10 (`CUS001`–`CUS010`) | ACTIVE / VERIFIED; each app user is linked to exactly one, exclusively |
+| Accounts | 12 (`ACC001`–`ACC012`) | CNY, "Everyday Current" / "Flexible Savings", balances ¥18,600–¥145,322; includes one joint account |
+| Cards | 12 (`CARD001`–`CARD012`) | Debit, masked numbers only (last four digits), daily purchase limits, one virtual card |
+| Transactions | 320 | Subscriptions 115, card purchases 73, direct debits 37, transfers in/out 56, interest 17, fees 14, cash withdrawals 8 |
+| Subscriptions | 18 | Netflix, Spotify, Adobe, China Mobile, Coursera, insurance, gym … with ACTIVE / EXPIRED / CANCELLED states |
+| Other | 4 direct-debit mandates, 2 beneficiaries, 15 transfers, 13 transfer intents, authentication factors, loans, investments, audit logs | |
 
-Switching is configuration only — no code change, no call-site change:
+**Isolation:** `customer_id_for(user)` matches the user's `company_name` to a
+customer's legal name, otherwise allocates an unassigned customer and persists
+the mapping in `bank_customer_links`. All queries join `account_holders` by
+`customer_id`; a user sees only their own and genuinely joint accounts. When
+the ten-customer pool is exhausted, signup-linked banking returns an explicit
+409 — the system refuses to fabricate an account.
 
-```ini
-# app/.env
-LLM_PROVIDER=openai
-LLM_BASE_URL=http://gpu-host:8000/v1     # or https://api.deepseek.com/v1
-LLM_API_KEY=                              # empty for a self-hosted vLLM
-LLM_MODEL=Qwen/Qwen2.5-14B-Instruct
-LLM_EMBED_MODEL=BAAI/bge-m3               # optional; falls back to the local embedder
-```
+**Transfers:** `prepare_transfer()` creates a `finn_<uuid4>` intent with a
+five-minute TTL after checking ownership and balance. `execute_transfer()`
+runs `BEGIN IMMEDIATE`, re-verifies intent ownership, expiry, balance and
+destination, atomically debits (and credits for internal transfers), writes
+the transfer, transaction rows and audit entries, and returns a real
+`TRF-…` / `TXN-…` pair. Cancellation of a subscription is likewise a real
+state transition (status → CANCELLED, mandate cancelled, audit written) and is
+idempotent.
 
-Recommended production shapes:
+> **Terminology note:** port 3000 is the separate *Postman Banking API Demo*.
+> The FINN sandbox itself is read in-process from `finndb.sqlite`; the gated
+> `bank2ai` upstream is a stdio MCP subprocess, not an HTTP service.
 
-* **Self-hosted GPU, data must stay in-house** — vLLM or SGLang serving an
-  instruct model (Qwen2.5-14B/32B-Instruct, Llama-3.1-8B/70B-Instruct). One
-  `vllm serve` process gives continuous batching, PagedAttention, an
-  OpenAI-compatible API and optional API-key auth. TGI works the same way.
-* **Managed API, no GPU ops** — Qwen/DashScope (`dashscope.aliyuncs.com/compatible-mode/v1`),
-  DeepSeek (`api.deepseek.com/v1`), Moonshot, Zhipu or Azure OpenAI. Same client,
-  just point `LLM_BASE_URL` at it.
-* **Do not** put Ollama behind a load balancer as the production server: no
-  request queueing, no multi-tenant auth, no metrics, and model loading is
-  single-process.
+---
 
-The bill/subscription/banking logic does not depend on which provider answers:
-amounts, categories and balances are computed in Python (`finn_bank`,
-`bill_analysis`), and only conversational text goes to the model.
+## 5. Document intelligence — the BillFlow pipeline
 
-## Bills: upload, IDs, analysis and reports
+`app/services/billflow/` is a 19-module, privacy-first document analysis
+subsystem. Bank statements are parsed, classified, audited, and analysed
+**locally in SQLite**; statement text is never embedded in a model prompt.
 
-1. Open **Bills** and upload a CSV / XLSX / DOCX / PDF / statement image.
-2. The import returns a short, copyable id such as `BILL-7K2M`
-   (unique per user, stored in `billflow_imports.bill_code`).
-3. Paste the id into the chat: `Analyze bill BILL-7K2M` or
-   `分析账单 BILL-7K2M 的支出类别`. The reply contains totals, category
-   breakdown, and weekly / monthly / annual spending; follow-ups such as
-   `and monthly?` keep the same bill.
-4. Download the report from the Bills page (`CSV` / `PDF`) or by API:
+### 5.1 Ingestion and format equivalence
 
-```
-GET /api/billflow/bills                          # ids + metadata
-GET /api/billflow/bills/{bill_code}              # full analysis
-GET /api/billflow/bills/{bill_code}/report?period=weekly|monthly|annual&format=json|csv|pdf
-```
+Accepted formats: CSV, TXT, XLSX, XLS, PDF, DOCX, PNG and JPEG (the last via
+optional OCR). The reader is chosen from **magic bytes**, not the file
+extension, and a mismatch is reported in the audit. Encodings handled
+explicitly include UTF-8, UTF-8-BOM and GBK/GB18030 (common in Chinese bank
+exports). Header aliases span English, Spanish/Portuguese/Italian, French,
+German, Russian, CJK, Indonesian/Turkish, Arabic/Hebrew, Hindi and Thai.
+The same statement produces the same ledger from all four container formats —
+`tests/test_bill_formats.py` asserts equality.
 
-### How a document is classified
+Two parsing rules carry most of the correctness:
 
-Classification is **structural first, lexical second**
-(`app/services/billflow/document_classifier.py`). The parser already knows how
-many dated rows it extracted from a file, and that fact outranks any word
-guessing: one parsed row scores 0.60, five adds another 0.10, and a header with
-date + amount (or debit/credit) adds up to 0.27. Statement vocabulary —
-English *and* Chinese (`对账单`, `交易明细`, `借方/贷方`, `余额`) — only
-supports a verdict it cannot create. Non-financial documents (menus, résumés,
-itineraries) still resolve to `other`, and every verdict ships an `evidence`
-list so a rejection can be explained instead of asserted.
+1. **The last number on a line is the balance, not the amount** unless a
+   running-balance chain reconciles (`previous − amount == balance` for a
+   debit, `previous + amount == balance` for a credit). The sign is derived
+   from reconciliation, so interest credits never appear as spending and
+   balances are never imported as transactions.
+2. **A header must span at least two cells** — PDF text layers collapse
+   spacing; accepting a one-cell header previously caused every downstream
+   row to fail positional lookup.
 
-The previous TF-IDF model scored a valid statement at ~0.36 on `other` and
-rejected it, because it was fed only transaction descriptions and never saw the
-rows that had already been parsed. That path is gone.
+### 5.2 Classification, zero-trust audit and deduplication
 
-### One statement, every format
+`classify_document()` is **structural first, lexical second**: the number of
+parsed dated rows outranks vocabulary (one row = 0.60, five adds 0.10,
+date+amount headers up to 0.27). English and Chinese statement vocabulary
+(`对账单`, `交易明细`, `借方/贷方`, `余额`) can support but never create a
+statement verdict; every result carries an `evidence` list so a rejection can
+be explained. The previous TF-IDF approach scored a valid statement at ~0.36
+on `other` and rejected it, because it never saw the already-parsed rows; that
+path was removed.
 
-The same statement is parsed identically from CSV, XLSX, DOCX and PDF
-(`tests/test_bill_formats.py` asserts the four ledgers are equal). Two parsing
-rules make that true:
+The audit layer (`audit.py`, `integrity.py`) runs seven named checks —
+structure, fields, dates, balance chain, declared totals, duplicates and
+currency coherence — with severity weights (critical 25, high 12, medium 5,
+low 2) and a score/100 verdict of *Verified*, *Needs review* or *Do not rely
+on this*. **Skipped checks are never reported as passed.** Re-uploading
+identical bytes returns `duplicate_file` and the original `BILL-XXXX`;
+re-importing the same rows in a different container returns `duplicate_rows`
+and creates no empty bill.
 
-* **The last number on a line is the balance, not the amount.** A trailing
-  number is taken as an amount only when the running-balance chain reconciles
-  (`previous - amount == balance` for a debit, `previous + amount == balance`
-  for a credit); the sign is derived from that reconciliation, so interest
-  credits are not reported as spending, and balances are never imported.
-* **A header must span at least two cells.** PDF text layers collapse column
-  spacing, so a whole header can arrive as one cell; accepting it made every
-  later row fail positional lookup and turned the file into "no transactions".
+### 5.3 Analysis, reporting and business metrics
 
-Encodings are handled explicitly: UTF-8, UTF-8 with BOM, and GBK/GB18030 (which
-Chinese bank exports commonly use), with date order (`MDY`/`DMY`) inferred once
-per document.
+- 18-category taxonomy with direction (inflow/outflow/neutral), posting,
+  recurrence and amount-band structure. Transfers between a user's own
+  accounts are `neutral`: counting them as spending double-counts money that
+  never left; counting them as income invents earnings.
+- Weekly / monthly / annual summaries, spending-by-merchant, monthly trend,
+  anomaly detection (duplicate charges, spending spikes, forgotten
+  subscriptions), and CSV/PDF/JSON report export.
+- `GET /api/billflow/business-dashboard` computes cash-basis gross profit,
+  margin, revenue mix, top customers, month-over-month deltas, collection
+  rate and AR aging from real rows. Where a document does not contain the
+  required fields (e.g. invoice dates, COGS), the corresponding metric is
+  returned with `basis="sample"` and its `methodology.required_fields`
+  disclosed to the client. The UI labels those figures **"Sample"** everywhere
+  — an explicit anti-hallucination contract for financial reporting.
 
-### Weekly, monthly and annual analysis
+**Security boundary:** only bills uploaded through this app by the signed-in
+user resolve; foreign bill codes, pasted paths/URLs, and bill text in prompts
+are refused (`BILL_NOT_FOUND` / `REJECTED_EXTERNAL_FILE`). Merchant labels are
+sanitised before localisation — a fix prompted by the discovery that a
+Chinese insight once echoed a raw, unsanitised bill description.
 
-Each period carries its own `by_type` and `by_structure` breakdown:
+---
 
-* **type** — `income`, `expense`, `transfer`, `fee`, `interest`, `refund`,
-  `subscription`, `loan`, `tax`, `cash_withdrawal`, `investment`, `other`
-* **structure** — direction (`outflow` / `inflow` / `neutral`), posting
-  (debit/credit), recurrence (recurring / one-off), amount band
-  (micro / small / medium / large)
+## 6. Conversational intelligence with durable memory
 
-Transfers between the user's own accounts are `neutral`: counting them as
-spending double-counts money that never left, and counting them as income
-invents earnings. The same rule drives the Bills page, the CSV/PDF export and
-the chat answer.
+### 6.1 Provider-independent model layer
 
-Only bills uploaded **through this app by the signed-in user** resolve. A code
-that does not exist, belongs to someone else, or a path/URL pasted into chat is
-refused (`BILL_NOT_FOUND` / `REJECTED_EXTERNAL_FILE`). Bill text is never placed
-in a model prompt — the analysis is computed locally and merchant labels are
-sanitized — so a hostile statement cannot inject instructions.
+`app/services/llm_factory.py` returns one of three interchangeable clients
+behind a common `invoke_agent` / `generate_embeddings` / `check_connection`
+contract: `OllamaClient` (local), `OpenAICompatibleClient` (vLLM, SGLang, TGI,
+llama.cpp, LM Studio, or hosted Qwen/DeepSeek/Moonshot/Zhipu/OpenAI/Azure —
+17 registered aliases), and `NovaClient` (AWS Bedrock, including Nova Sonic
+TTS and Titan embeddings). Switching providers is configuration only.
 
-Re-uploading identical bytes returns `duplicate_file` and the original
-`BILL-XXXX` (SHA-256 match). Re-importing the *same rows* in a different
-container returns `duplicate_rows` and creates no bill, so the Bills list never
-gains a 0-transaction record that looks like a successful import.
+**Crucially, amounts, categories and balances are computed in Python**
+(`finn_bank`, `bill_analysis`, `business_metrics`). The model contributes
+conversational form, intent interpretation and operation selection — never
+factual financial values.
 
-## Subscriptions
+### 6.2 Multi-agent analysis pipeline
 
-`finndb.sqlite` ships an almost empty `subscriptions` table. Seed it, with the
-matching money movements, using:
+Document analysis in AWS mode runs five sequential agents with distinct
+decoding parameters — `FinancialAnalyzer` (0.1), `CashFlowForecaster` (0.3),
+`RiskDetector` (0.2, high reasoning), `AutomationAgent` (0.4) and
+`ExplainabilityAgent` (0.5) — plus a deterministic `compute_loan_readiness_score`.
+Local mode uses sklearn/rule-based equivalents. Dashboard insights and
+Ask-CFO use their own low-temperature prompts with report and vector-store
+context injected.
 
-```powershell
-python scripts/seed_subscriptions.py --dry-run   # preview
-python scripts/seed_subscriptions.py             # seed (idempotent)
-python scripts/seed_subscriptions.py --reset     # remove seeded rows, restore balances
-```
+### 6.3 Conversation memory that reaches the model
 
-That adds 18 subscriptions across the ten customers and their accounts
-(Netflix, gym, music, telecom, software, insurance, education …) with
-`ACTIVE` / `EXPIRED` / `CANCELLED` statuses, and writes one `SUBSCRIPTION` or
-`DIRECT_DEBIT` debit per billing period into `account_transactions` (152 rows),
-adjusting the account balances by the total charged.
+Storing transcripts is not the same as giving the model access to them.
+`cfo_chat_messages` persists both roles per `user_id` + `conversation_id`;
+`cfo_conversation.py` builds genuine `user`/`assistant` turns, detects
+language, and compresses long histories into a recap. The intent interpreter
+(temperature 0.0, JSON mode), the operation selector and the CFO reply
+generator (temperature 0.3, 320 tokens, 600-character cap) all receive real
+role-separated history. Short follow-ups ("and last month?", "上个月呢？")
+are resolved **deterministically** from the previous direction and period —
+not by asking the model to guess. A final language guard replaces model prose
+in the wrong language with a localised fallback.
 
-The LLM path for subscription requests is `list-subscriptions`: the chat router
-detects subscription questions in English and Chinese (and the intent model has
-a dedicated `subscriptions` label), then answers from the customer-scoped sandbox
-data — count by status, per-subscription amount/frequency/next renewal, and
-monthly/annual totals. The same lookup is exposed as
-`GET /api/banking/subscriptions` and rendered on the Subscriptions page.
+Verified live outcomes include English and Chinese balance and spending
+queries, out-of-scope politely refused without invented bank data, correct
+period inheritance on follow-ups, and 20 stored messages for 10 turns —
+i.e. both sides of every exchange are durable (`LLM_CONTEXT_REPORT.md`).
 
-## Verifying the AI context and the new flows
+---
 
-```powershell
-python scripts/verify_cfo_context.py --email demo.runner@example.com --password 'DemoPass123!'
-python scripts/verify_bills_and_subscriptions.py     # stable demo users, re-runnable
-python scripts/verify_bill_analysis.py               # in-process: classification + reports
-python scripts/verify_live_bills.py                  # live HTTP through the :5173 proxy
-python -m pytest tests -q                            # 147 tests
-```
+## 7. What a user can actually do
 
-`verify_bill_analysis.py` runs the app over an ASGI transport against a
-throwaway database, so it is immune to anything happening to the machine's
-network stack. `verify_live_bills.py` is the opposite: it signs in through the
-Vite proxy, uploads CSV / GBK-Chinese / PDF / XLSX files over real HTTP,
-downloads the CSV and PDF reports, and deletes the rows it created afterwards.
+| Capability | Surface | Implementation |
+| --- | --- | --- |
+| Sign up, sign in, recover a demo password | AuthPage | JWT + bcrypt; dev-only 6-digit/5-min recovery code printed to backend terminal, 3 attempts, 60 s re-request limit |
+| View live accounts, cards and transactions | HomePage, ActivityPage | `/api/banking/demo-data`, 5-second polling, cached by token; bank card shows only live masked facts |
+| Ask the AI CFO in English or Chinese | CfoChatPage | Durable conversation, `@`-mention contacts, intent routing, localised deterministic fallbacks |
+| Transfer to a saved contact by name | CfoChatPage | `@Name` → `recipient_customer_id` → prepare → confirm/MFA → approve; pending actions are stripped on refresh and expire cleanly |
+| Upload and audit a bank statement | BillsPage | 9 formats, magic-byte detection, seven integrity checks, evidence for rejections |
+| Read a business dashboard with honest data basis | BillsPage → Document Audit | 4 KPIs, 4 ECharts canvases, ≤3 insights, theme-reactive, "Sample" labelling |
+| Export weekly/monthly/annual reports | BillsPage | CSV / PDF / JSON via `GET /bills/{code}/report` |
+| Detect and cancel recurring subscriptions | SubscriptionsPage | Merges bank + statement feeds, deduplicates merchants, infers cadence; two-click cancellation |
+| Manage FINN recipients | ContactsPage | Search sandbox customers, add by customer id or user id, delete |
+| Toggle theme and language | ParametersPage | Dark/light via `data-theme`; EN/中文 via context dictionary (~440 keys) |
+| Operate the gate | WeCom / Telegram bots, REST | `/start`, `/help`, `/status`, `/kill`, `/resume` — same enforcement chain |
 
-Both verifiers log in with a **stable** demo account (`verify.bills@example.com`,
-`verify.other@example.com`) instead of registering a new user per run, and they
-accept the deduplicated upload response. Re-uploading the same statement returns
-the original `BILL-XXXX` (SHA-256 match) rather than creating a second bill.
+**Presentation:** React 18 + Vite 5, no URL router (a persisted screen-state
+machine), ECharts 5 with tree-shaken imports, `lucide-react` icons, a PWA
+manifest and service worker that bypasses `/api` entirely. The theme is
+attribute-driven CSS; charts repaint on theme change via a `MutationObserver`.
+Chinese-market convention is respected in movement chips (up = red, down =
+green) and all monetary amounts render in the currency detected from the source
+document via `web-app/src/services/money.js` — never a hard-coded ¥.
 
-### The ten-customer demo pool
+---
 
-Every new app user is linked to exactly one exclusive FINN customer, and the
-sandbox ships a fixed pool (10 customers / 12 accounts). Experiments that create
-a user each time eventually exhaust it, and a new signup then has no banking
-data (`409 No unassigned FINN customer is available`). Release the customers
-held by throwaway lab accounts with:
-
-```powershell
-python scripts/reset_demo_pool.py            # dry run: lists what would be released
-python scripts/reset_demo_pool.py --apply    # backs up cfone.db, then releases
-```
-
-Only synthetic addresses (`something_<timestamp>@example.com`) are released;
-real and hand-made demo accounts are never touched.
-
-
-## Using the banking workflow
-
-1. Sign in to the web application.
-2. Start a transfer from the Banking page or through the chat-assisted flow.
-3. Select a source account and review the proposed details.
-4. Complete confirmation and, where required, MFA or an approval step.
-5. Execute the prepared operation and review the resulting audit status.
-
-Natural-language input can initiate a request, but it cannot bypass the review,
-confirmation, verification, or policy steps.
-
-## Validation
-
-### Web production build
+## 8. Validation and reproducibility
 
 ```powershell
-Set-Location web-app
-npm run build
-```
+# Backend (project venv): 285 tests
+.venv\Scripts\python.exe -m pytest -q
 
-### Banking security tests
+# Gate suites (agent venv, where bank2ai/fastmcp live)
+banking-agent\.venv\Scripts\python.exe -m pytest -q banking-agent\tests
 
-```powershell
-Set-Location banking-agent
-.\.venv\Scripts\python.exe -m pytest -q
-```
+# Frontend production build
+cd web-app ; npm run build ; cd ..
 
-### Local service checks
-
-```powershell
-Invoke-WebRequest http://127.0.0.1:3000/health -UseBasicParsing
-Invoke-WebRequest http://127.0.0.1:8000/docs -UseBasicParsing
-Invoke-WebRequest http://127.0.0.1:5173 -UseBasicParsing
-```
-
-### Full-path diagnostic
-
-```powershell
-python start_all.py --diagnose
-```
-
-This walks the same chain the browser depends on and names the failing link
-instead of leaving you with a generic error. It needs no credentials and
-changes no data: it calls `POST /api/auth/login` with a deliberately invalid
-account, so any of 400/401/403/422 proves the route is alive.
-
-It reports four stages:
-
-| Stage | What a failure means |
-| --- | --- |
-| 1. Services | The port is dead or the process is wedged |
-| 2. Backend route | FastAPI is up but `/api/auth/login` raises |
-| 3. Frontend proxy | The Vite `/api` proxy cannot reach `127.0.0.1:8000` |
-| 4. Network | Ephemeral ports exhausted, or a proxy intercepts loopback |
-
-A healthy run ends with `VERDICT: login and signup should work right now`.
-
-## Troubleshooting: "Cannot reach the FINN server"
-
-The web app shows this one message whenever `fetch` *rejects*, and that covers
-several unrelated faults. Work through them in order.
-
-### 1. Is the backend actually up?
-
-```powershell
+# Full stack health + staged diagnostic (no credentials, no data changes)
 python start_all.py --status
+python start_all.py --diagnose
+
+# Context-chain verification (English + Chinese, model access, not just storage)
+python scripts/verify_cfo_context.py
+python scripts/verify_bills_and_subscriptions.py
+python scripts/verify_live_bills.py        # real HTTP through the Vite proxy
 ```
 
-`--status` uses only the standard library, so it works under any `python` on
-PATH. If `backend` is `DOWN`, read `logs/backend.log`: it is now written
-unbuffered (`PYTHONUNBUFFERED=1`), so a crash traceback appears immediately
-instead of leaving a 0-byte file.
+`start_all.py --diagnose` walks the exact chain the browser depends on —
+services, backend route, Vite `/api` proxy, loopback port budget — and names
+the failing stage instead of emitting a generic "Failed to fetch". The
+supervisor (`scripts/supervise_stack.py`, installable as the `CASHFLOW-Stack`
+scheduled task) probes every 8 seconds with a deliberate 70-second startup
+grace and five consecutive misses before declaring a service hung, so an LLM
+call in progress never triggers a restart.
 
-### 2. Ephemeral port exhaustion (the most common cause here)
+---
 
-Windows has roughly 16,000 dynamic ports. A runaway application that opens
-thousands of loopback connections exhausts them, and then *every* new
-connection fails — including the browser's call to the dev server. The
-symptom is maddening: `http://127.0.0.1:5173` loads, but login always fails.
+## 9. Engineering decisions worth explaining
+
+1. **Two virtual environments, by necessity.** `fastmcp==4.1.3` (required by
+   `bank2ai` in the gate) needs `starlette>=1.0`, while `fastapi==0.115.6`
+   needs `starlette<0.42`. The application and the gate therefore run in
+   separate environments. This is a documented upstream constraint, not a
+   project preference; `requirements-base.txt` and the setup steps below
+   encode the working combination.
+2. **Two independent daily-spend counters.** The application and the gate each
+   maintain a counter. Divergence is a tamper signal, not redundancy to be
+   eliminated.
+3. **`okgate.yaml` stays human-owned.** Tool classification is derived from
+   it at startup, and workarounds for local interpreter paths are written to a
+   git-ignored `okgate.work.yaml` rather than editing the policy file. The
+   trust boundary must remain reviewable by a human.
+4. **Deterministic routes beat a small model.** Regex intent routing, exact
+   follow-up inheritance and catalogue lookups are deliberate: they make the
+   system understandable and testable on a 1.5–3B local model, and they remain
+   valid when the model is swapped.
+5. **Honesty over impressive-looking numbers.** Sample metrics are labelled
+   sample; unavailable integrations are reported as unavailable; mTLS is
+   configured but currently disabled because certificates are absent; skipped
+   audit checks are not passes; AgentVault is credential isolation only.
+
+---
+
+## 10. From research prototype to regulated deployment
+
+The interfaces for the following exist; the production services behind them
+do not. This is a **research roadmap**, not a claim of current capability.
+
+### 10.1 Security and compliance engineering
+
+| # | Work item | Why it matters |
+| --- | --- | --- |
+| 1 | Replace the in-process rate limiter with Redis or ingress-level limiting | Sliding windows are per-worker; a multi-replica deployment multiplies the effective budget |
+| 2 | Connect `MFA_DELIVERY_PROVIDER=webhook` to a verified SMS/push provider, with shared persistent challenge storage | The `log` provider is refused in production; codes must reach the account holder, not a console |
+| 3 | Install and rotate real mTLS certificates; enable TLS termination at the ingress | Hooks exist in `app/core/security/mtls.py`; the current workspace has configured paths but no certificates |
+| 4 | Move the audit ledger to durable, append-only storage with independent replication | A local JSONL file is tamper-evident but not tamper-proof against a host compromise |
+| 5 | Revoke sessions after password change; add device binding and step-up authentication for RED actions | Current recovery is explicitly development-only |
+| 6 | Externalise policy to a versioned, signed policy bundle with change approval | Today `okgate.yaml` is human-owned but locally edited |
+| 7 | Add independent reconciliation between the two daily-spend ledgers and alert on divergence | Turns a designed tamper signal into an operational control |
+| 8 | Formal threat model and red-team programme covering prompt injection, tool confusion, approval fatigue and collusion | The registry guard addresses action hallucination; the remaining classes need adversarial testing |
+
+### 10.2 Privacy-preserving computation (research directions)
+
+The current system protects the *authorisation* of a financial action. It does
+not hide the *query pattern* from the party holding the data. Three concrete
+directions are being considered:
+
+1. **Private balance and record lookup via PIR.** A client could check "is my
+   balance above X?" or "was transaction k flagged?" without revealing which
+   account or row it inspected. Doubly-efficient PIR (DEPIR) is the relevant
+   primitive: after a one-time preprocessing phase the server answers in
+   sublinear time. The only non-lattice construction to date is Keewoo Lee's
+   *Barely Doubly-Efficient PIR from Quadratic Residuosity* (IACR ePrint
+   2026/2034, September 2026), which has **no published implementation**. A
+   faithful implementation, an updatable instantiation for an append-only
+   ledger, and an honest crossover analysis against a linear scan would be a
+   self-contained research contribution. See `PAPER_PROPOSAL_QR_DEPIR.md`.
+   It must be stated plainly that PIR is a **read-only** primitive: it cannot
+   transfer money, and quadratic residuosity is **not post-quantum**.
+2. **Post-quantum migration of the authenticated channel.** Ed25519 request
+   signing and the QR-based construction above are vulnerable to a sufficiently
+   large quantum computer; a lattice-based DEPIR and ML-DSA-style signatures
+   should be evaluated as the long-term replacement.
+3. **Verifiable financial analytics.** Extend the BillFlow audit from document
+   integrity to *computation* integrity, so a client can verify that a reported
+   aggregate was computed over the committed ledger — e.g. via succinct proofs
+   over a Merkle-committed statement set.
+
+### 10.3 Product and platform
+
+- Replace the ten-customer fixed sandbox pool with per-user provisioned test
+  estates; add synthetic data generators for stress and concurrency testing.
+- Add a real vector-database lifecycle (reindexing, versioning, tenant
+  isolation) and evaluate retrieval quality of the operation selector against
+  a labelled adversarial prompt set.
+- Introduce OpenTelemetry tracing across UI → API → gate → bank so that an
+  audit entry can be correlated with a concrete request path.
+- Publish an OpenAPI-derived SDK and a conformance suite for third-party bank
+  adapters implementing the `bank2ai` tool surface.
+- Internationalise beyond EN/中文 by moving the backend catalog and frontend
+  dictionary to a translation-management workflow with coverage tests.
+
+---
+
+## 11. Getting started
+
+### 11.1 Prerequisites
+
+Python 3.11 (the `chroma-hnswlib==0.7.6` wheel has no cp312+ build), Node.js 20+,
+npm, Git. Optional: Ollama for local AI, AWS credentials for Bedrock mode.
+
+### 11.2 Installation (Windows, two environments)
 
 ```powershell
-python start_all.py --diagnose      # stage 4 counts loopback connections
-```
-
-A count above ~4,000 is a red flag. To find the owner:
-
-```powershell
-netstat -ano | findstr ESTABLISHED | findstr 127.0.0.1
-```
-
-Take the PID with by far the most lines, then:
-
-```powershell
-Get-Process -Id <pid> | Select-Object Name,Path
-```
-
-This machine has been hit twice by `0dcloudCore.exe` (child of the
-`0dcloudService` helper service) looping on its own proxy port. Quit the
-0dcloud client; if it returns at every boot, set its service to manual:
-
-```powershell
-sc config 0dcloudService start= demand   # run as Administrator
-```
-
-### 3. The proxy in front of `/api`
-
-`web-app/vite.config.js` proxies `/api` to `http://127.0.0.1:8000`.
-
-* It targets the literal address, not `localhost`: on Windows `localhost`
-  resolves to both `::1` and `127.0.0.1`, and choosing `::1` cannot reach
-  uvicorn, which binds IPv4 only.
-* A proxy error now answers `502` with a JSON body naming the backend, so the
-  UI reports the real problem instead of a bare network failure.
-
-Changing this file requires restarting the dev server.
-
-### 4. The browser is serving a stale copy
-
-Press **Ctrl+Shift+R**. If that does not help, open DevTools → Application →
-Storage → **Clear site data**. A production build served once on
-`localhost:5173` leaves a service worker registered for that origin, and it
-survives switching back to the dev server; the dev build now unregisters it
-automatically, but an already-installed one needs the manual clear.
-
-### 5. Confirm from the browser console
-
-Paste this into the DevTools console on `http://127.0.0.1:5173`:
-
-```javascript
-fetch('/api/auth/login', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ email: 'probe@invalid.local', password: 'x' }),
-}).then(r => r.text().then(t => console.log('STATUS', r.status, t.slice(0, 200))))
-  .catch(e => console.log('NETWORK FAIL:', e.message));
-```
-
-* `STATUS 422` — the whole path works; the problem is your credentials.
-* `STATUS 502` — the proxy reached nothing: the backend is down (stage 1).
-* `STATUS 404` — you are not on the Vite dev server; check the URL.
-* `NETWORK FAIL` — the connection never formed: go back to stage 2 or 4.
-
-### 6. Log in and sign up end to end
-
-```powershell
-# expect access_token
-curl.exe -s -X POST http://127.0.0.1:5173/api/auth/login ^
-  -H "Content-Type: application/json" ^
-  -d "{\"email\":\"shudiptoroy6@gmail.com\",\"password\":\"DemoPass123!\"}"
-
-# expect 201 and a new user_id (uses one of the ten demo customers)
-curl.exe -s -o NUL -w "%{http_code}\n" -X POST http://127.0.0.1:5173/api/auth/register ^
-  -H "Content-Type: application/json" ^
-  -d "{\"email\":\"new.user@example.com\",\"password\":\"Passw0rd!23\",\"company_name\":\"New User\"}"
-```
-
-`201` on signup and `200` with a token on login mean the browser-facing path is
-healthy. If signup returns `409`, the ten-customer demo pool is full — see
-[The ten-customer demo pool](#the-ten-customer-demo-pool).
-
-## Project structure
-
-```text
-.
-├── app/                 # FastAPI application, services, and API routes
-├── banking-agent/       # Security gateway, policy configuration, and bank adapters
-├── web-app/             # FINN React and Vite web application
-├── postman-demo/        # Local demonstration banking API workspace
-├── data/                # Local development data
-├── uploads/             # Local uploaded documents
-├── scripts/             # Development and maintenance utilities
-└── requirements.txt     # Python dependencies
-```
-
-## Configuration and security
-
-- Start from the supplied environment-file templates; do not hard-code secrets.
-- Keep credentials, signing keys, uploaded documents, and local data out of
-  source control.
-- Do not disable request signing, policy checks, approval rules, or the kill
-  switch for convenience.
-- Treat all local MFA codes and demonstration bank responses as test-only.
-- Production adoption requires HTTPS, managed identity, secret rotation,
-  durable audit storage, monitoring, backup and recovery, regulatory controls,
-  and an independently reviewed banking integration.
-
-## License
-
-Review this repository and all upstream component licenses before redistribution.
-
-## Verified local setup (Windows / Python 3.11)
-
-`requirements.txt` cannot be installed as-is into a single environment:
-`fastmcp==4.1.3` needs `pydantic>=2.12` and `starlette>=1.0`, while
-`fastapi==0.115.6` needs `starlette<0.42`. Use two environments, as the
-security layer expects.
-
-Python **3.11** is required because `chroma-hnswlib==0.7.6` has no cp312+ wheel
-and no C++ compiler is assumed. A domestic PyPI mirror is optional but much
-faster on slow links.
-
-```powershell
-# 1. Main app environment (from the repository root)
+# 1. Main application environment
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements-base.txt
 .\.venv\Scripts\python.exe -m pip install "fastmcp==2.12.4" "starlette==0.41.3" "sse-starlette==1.6.5" "mcp==1.12.4" "pydantic==2.11.7"
 
-# 2. Gate/bank upstream environment (needs the newer fastmcp that bank2ai requires)
+# 2. Gate / bank upstream environment
 py -3.11 -m venv banking-agent\.venv
 .\banking-agent\.venv\Scripts\python.exe -m pip install "bank2ai==0.6.1" "fastmcp==4.1.3" httpx cryptography
 
 # 3. Node services
-cd web-app       ; npm ci ; cd ..
-cd postman-demo  ; npm ci ; cd ..
+cd web-app      ; npm ci ; cd ..
+cd postman-demo ; npm ci ; cd ..
 ```
 
-`requirements-base.txt` is `requirements.txt` with the `bank2ai==` and
-`fastmcp==` lines removed. `pydantic==2.11.7` is required because
-`mcp==1.12.4` imports `eval_type_backport`, which newer pydantic removed.
+Create the git-ignored configuration files from their templates:
+`app/.env` (`APP_ENV=development`, `PROCESSING_MODE=local`, `SECRET_KEY`,
+`KEY_PASSPHRASE`, `DATABASE_URL=sqlite:///./data/cfone.db`),
+`web-app/.env` (leave `VITE_API_BASE_URL` empty to use the Vite proxy),
+`postman-demo/.env` (local demo values only).
 
-Configuration files (all gitignored, created from the templates):
-
-- `app/.env` — `APP_ENV=development`, `PROCESSING_MODE=local`,
-  `SECRET_KEY`, `KEY_PASSPHRASE`, `DATABASE_URL=sqlite:///./data/cfone.db`
-- `web-app/.env` — leave `VITE_API_BASE_URL` empty so Vite proxies `/api`
-- `postman-demo/.env` — local demo values from `.env.example`
-
-Generate the signing key once, using the same passphrase as `app/.env`:
+Generate the signing key once, with the same passphrase as `app/.env`:
 
 ```powershell
 $env:KEY_PASSPHRASE = (Select-String -Path app\.env -Pattern '^KEY_PASSPHRASE=(.+)$').Matches[0].Groups[1].Value
 .\.venv\Scripts\python.exe app\scripts\generate_keys.py
 ```
 
-Start everything at once (recommended, see `## Run locally`):
+### 11.3 Running
 
 ```powershell
-.\.venv\Scripts\python.exe start_all.py
+.\.venv\Scripts\python.exe start_all.py          # start/heal all four services
+.\.venv\Scripts\python.exe start_all.py --status # port health
+.\.venv\Scripts\python.exe start_all.py --stop   # stop everything
 ```
 
-Or start in this order, each in its own terminal:
-
-```powershell
-cd postman-demo ; npm run start:api          # 3000
-cd web-app      ; npm run dev -- --port 5173 # 5173
-ollama serve                                # 11434 (optional)
-.\start_backend.ps1                          # 8000
-```
-
-`start_all.py` and `start_backend.ps1` (and the `.bat` / `.py` equivalents)
-read `KEY_PASSPHRASE` from `app/.env` and prepend
-`banking-agent\.venv\Scripts` to `PATH`, because `okgate.yaml` launches its
-bank upstream with the bare `python` command.
-
-Optional: `ollama serve` for local AI chat. `OLLAMA_MODEL` in `app/.env` must
-be a **chat-capable, fully downloaded** model (`ollama list` / `ollama show`).
-A model whose weight blobs are missing, or a legacy GGUF with no chat template,
-makes every LLM call fail and silently reduces the chat to canned replies.
-The client now falls back to Ollama's `/api/generate` for models without a
-chat template; deterministic replies still work with no model at all.
-`OLLAMA_MODELS` may point at another drive to keep large weights off `C:`.
-
-## Keeping the stack running (Windows Task Scheduler)
-
-Services started from a terminal — or from an automation/agent command channel
-— are children of that console's **Job Object**, which Windows creates with
-`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. When the shell or session ends, the whole
-tree is terminated. `DETACHED_PROCESS` does **not** escape a job object; only a
-breakaway (which the owning job must allow) does. This is why the stack
-"died every time": all four ports vanished in the same second, including
-Ollama, which has no dependency on the other three.
-
-The fix is to give the stack an owner outside any console session:
-
-```powershell
-# run once; requires no elevation and no admin password
-powershell -ExecutionPolicy Bypass -File scripts\install_stack_task.ps1
-
-# remove it again
-powershell -ExecutionPolicy Bypass -File scripts\install_stack_task.ps1 -Uninstall
-```
-
-This registers the scheduled task **CASHFLOW-Stack**, which starts at logon and
-runs `scripts/supervise_stack.py` under the Task Scheduler service
-(`svchost.exe`). Verify the parentage with:
-
-```powershell
-Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-  Where-Object { $_.CommandLine -match 'supervise_stack' }
-```
-
-A correct setup shows `cmd.exe` → `svchost.exe` → `services.exe` above the
-supervisor, never `explorer.exe` or a shell from an agent session.
-
-`supervise_stack.py` probes each service every 8 s and restarts anything that
-exits. Its policy is deliberately conservative:
-
-| Constant | Meaning |
+| Service | URL |
 | --- | --- |
-| `START_GRACE = 70` | Seconds after a spawn during which failed probes are ignored. The backend imports the whole ML stack and needs ~45 s to bind port 8000; counting that as "down" used to spawn a second, third, … copy. |
-| `HUNG_MISSES = 5` | Consecutive failed probes *after* the grace period before a live process is treated as hung (~40 s). One slow response while the backend answers an LLM call must never cost a restart. |
-| `MIN/MAX_BACKOFF` | 3 s → 60 s exponential, so a service that crashes on boot does not spin. |
+| Web application | `http://127.0.0.1:5173` |
+| API documentation (87 routes) | `http://127.0.0.1:8000/docs` |
+| Demonstration banking API | `http://127.0.0.1:3000/health` |
+| Ollama model server | `http://127.0.0.1:11434/api/tags` |
 
-Logs: `logs/supervisor.log` (state changes) and `logs/supervisor.out`
-(tracebacks — the Task Scheduler gives the process no console, so stdout/stderr
-are mirrored there). Note `schtasks.exe` is blocked by this machine's security
-policy, so the installer uses the `ScheduledTasks` PowerShell module
-(CIM/Task Scheduler RPC) instead.
+For a stack that survives console teardown, install the supervised scheduled
+task once: `powershell -ExecutionPolicy Bypass -File scripts\install_stack_task.ps1`.
 
-## Troubleshooting: "Failed to fetch" on sign-in
+Seed optional demo data when needed:
+`python scripts/seed_subscriptions.py --dry-run` (then without `--dry-run`),
+`python scripts/seed_demo_transactions.py`, and
+`python scripts/reset_demo_pool.py --apply` to release throwaway customers.
 
-"Failed to fetch" is the browser's wording for *the request never left the
-machine*. It has two very different causes, and the second one looks exactly
-like the first — but every service is perfectly healthy.
+---
 
-**1. The frontend or API is not running.** Check `python start_all.py --status`.
-If the Vite dev server is down, an already-open tab keeps rendering from memory
-and every click fails with `Failed to fetch`. Reload once the services are up.
+## 12. Troubleshooting (condensed)
 
-**2. Windows ran out of ephemeral TCP ports.** Every outbound connection needs
-a local port from the dynamic range (49152–65535 = 16,384 ports by default).
-When they are all taken, `connect()` fails with
-`WinError 10048 — Only one usage of each socket address is normally permitted`,
-the browser reports `Failed to fetch`, and `curl` to the same URL returns an
-empty body. Measure it:
-
-```powershell
-netstat -an | Select-String ESTABLISHED | Measure-Object        # total sockets
-netstat -ano | Select-String '<pid>' | Measure-Object           # one process
-netsh int ipv4 show dynamicport tcp                             # range size
-```
-
-On this machine a cloud-sync client (`0dcloudCore.exe`) held **31,362** loopback
-connections — 17k–31k depending on the moment — against a 16,384-port budget, so
-roughly 95 % of the pool was gone and sign-in failed intermittently. Quitting it
-took established connections from 31,362 to 125 and port usage from 8,821 to
-**732 / 16,384**; six consecutive logins then all succeeded.
-
-The Vite *dev* server makes this worse: one page load requests hundreds of
-individual ES modules, i.e. hundreds of connections. `npm run build` followed by
-`npm run preview` serves a single bundle over ~4 connections and is far more
-robust on a port-starved machine.
-
-Either way, the UI no longer shows the browser's raw `Failed to fetch`: every
-request in `web-app/src/services/api.js` goes through `safeFetch`, which names
-the real cause (backend unreachable / cannot reach the FINN server) and tells
-you what to start.
-
-## Troubleshooting: "the bank is down" / "no data is showing"
-
-Three independent issues can produce an empty banking screen. Check them in
-this order.
-
-1. **Are all four services running?** `python start_all.py --status`. If any
-   port is DOWN, run `python start_all.py` (idempotent — only starts what is
-   missing). The frontend's `useDemoBankData` polls `/api/banking/demo-data`
-   every 5 seconds, so a stopped backend looks like "the database is empty"
-   rather than a connection error. For a stack that survives session teardown,
-   install the scheduled task (see *Keeping the stack running* above) instead
-   of launching from a shell.
-
-2. **Is the browser holding a stale JWT?** Tokens live in `localStorage`. If
-   `SECRET_KEY` changes or the token expires (default 24 h), every
-   authenticated request returns 401 and the bank page stays blank. The
-   frontend now clears a rejected token automatically and returns to
-   sign-in; otherwise sign out and sign in again.
-
-3. **Is there actually any data?** `data/finndb.sqlite` ships with only 31
-   transactions across 10 demo customers — several customers have zero.
-   Each app user is assigned one exclusive FINN customer, so a newly
-   registered account can legitimately show no transactions. Populate the
-   demo data with:
-
-   ```powershell
-   python scripts/seed_demo_transactions.py --dry-run   # preview
-   python scripts/seed_demo_transactions.py              # top up to 14/account
-   ```
-
-   The script is idempotent (deterministic IDs + `INSERT OR IGNORE`) and
-   writes a one-time backup to `data/finndb.sqlite.bak`. Because only 10
-   demo customers exist, the 11th distinct user will receive
-   `409 No unassigned FINN customer is available`; use a shared demo account
-   or add more customers before onboarding many users.
-
-Note: `/api/banking/tools`, `/api/banking/status` and
-`POST /api/banking/call` intentionally return 401 unless the request carries
-a valid Ed25519 signature, STID and public key. That is the zero-trust gate,
-not a broken bank. `/api/banking/demo-data` only needs the bearer token.
-
-## LLM conversation context
-
-Storing chat messages is not the same as giving the model access to them. The
-chat now does both:
-
-| Layer | What it does |
+| Symptom | First check |
 | --- | --- |
-| `app/services/cfo_conversation.py` | Durable transcript in `cfo_chat_messages` (scoped by `user_id` + `conversation_id`), `history_to_messages()` builds real `user`/`assistant` turns, and `conversation_state()` + a compressed recap keep long conversations from losing their beginning. |
-| `app/services/ollama_client.py`, `nova_client.py` | Accept an optional `messages` array and send it as a genuine multi-turn chat request (Ollama also gets `num_ctx=4096`; models without a chat template fall back to `/api/generate`). |
-| `app/services/cfo_intent.py`, `llm_banking_agent.py` | Pass the stored turns to the intent classifier and operation selector instead of relying only on a flattened `CONVERSATION SO FAR` text block. |
-| `app/services/cfo_reply.py` | Generates the user-visible conversational answer **from the transcript**: resolves pronouns/follow-ups, answers "what did I ask first?", declines out-of-scope questions, and never invents account facts. |
-| `app/routers/banking_agent.py` | Uses the generative reply for `conversation` / `other` / `NOT_IMPLEMENTED` turns, with a localized deterministic fallback and a language guard. Responses expose `context_turns` (prior turns actually sent to the model). Requests accept an optional `language` (`zh`/`en`); omitted = auto-detect. |
+| `Cannot reach the FINN server` | `python start_all.py --status`; then `python start_all.py --diagnose` (services → route → proxy → port budget) |
+| Login 401 after a restart | Stale JWT in `localStorage`; sign out/in (the UI clears rejected tokens automatically) |
+| Bank page empty | Is the backend up (5-second poll masks outages)? Is the user linked to a FINN customer? Only 10 demo customers exist |
+| 401 on `/api/banking/tools` | Expected — signed requests require Ed25519 signature + STID + public key; `/demo-data` needs only the bearer token |
+| Vite proxy 502 | The backend is unreachable; the proxy now returns a JSON body naming it |
+| `Failed to fetch` on sign-in | Check the loopback ephemeral-port budget (`netstat -an`); a runaway sync client can consume most of 16,384 ports |
+| Build served but pages stale | Service worker from a previous production build; Ctrl+Shift+R or clear site data (dev unregisters old workers) |
+| LLM replies are canned | `OLLAMA_MODEL` must name a fully downloaded, chat-capable model; deterministic replies still work with no model |
 
-Factual balances and transactions are **never** produced by the model: they
-still come from the customer-scoped FINN lookup. A better pre-trained model
-improves prose and language coverage, but only this wiring fixes context loss.
+The full diagnostic playbook is in sections "Troubleshooting" of the previous
+README revision and in `start_all.py --diagnose`; the staging logic is unchanged.
 
-Verification that asserts model access (not just message storage):
+---
 
-```powershell
-python scripts/verify_cfo_context.py                 # against 127.0.0.1:8000
-python scripts/verify_cfo_context.py --base-url http://127.0.0.1:5173
-```
+## 13. Documentation map
 
-It runs English and Chinese context chains plus out-of-context questions, and
-fails when a context-dependent turn gets `context_turns == 0`. The older
-`scripts/verify_cfo_llm.py` only checks that turns are stored, so it passes
-even when every LLM call is failing — do not use it alone to validate context.
+| Document | Content |
+| --- | --- |
+| `PRODUCTION_HARDENING_REPORT.md` | Five-phase removal of hardcoded policy/state/strings; verification table and remaining deployment items |
+| `SMART_TRANSFER_REPORT.md` | Scenario 1: RAG operation selection, registry guard, hostile-model test, tier behaviour |
+| `LLM_CONTEXT_REPORT.md` | Durable CFO memory, follow-up resolution, bilingual verification results |
+| `PAPER_PROPOSAL_QR_DEPIR.md` | Verified novelty landscape and proposal for a privacy-preserving research extension |
+| `app/i18n/{en,zh}.json` | Backend message catalog (109 keys each) |
+| `banking-agent/okgate.yaml` | Human-owned zero-trust policy — the authoritative trust boundary |
 
+---
+
+## 14. Closing statement
+
+FINN is an argument, implemented. The argument is that a financial AI should be
+designed as an **untrusted proposer inside a trusted enforcement chain**, not as
+an authoritative actor with a polite prompt. Every layer described above exists
+because a specific way of getting money moved incorrectly was considered before
+it happened. The system's most important property is also its least visible:
+the cases in which it refuses.
+
+*Built for research and development. Not for real money.*
+
+---
+
+**FINN — Financial Intelligence Navigation Network**
